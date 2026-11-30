@@ -2,9 +2,9 @@ import { env } from "cloudflare:workers";
 import { Schema } from "effect";
 import { describe, expect, test } from "vitest";
 
-import worker from "../src/worker.ts";
+import worker, { type WorkerBindings } from "../src/worker.ts";
 import { baseUrl } from "./session.ts";
-import { insertRows, updateRows } from "./d1.ts";
+import { createStatementReadLimitDatabase, insertRows, updateRows } from "./d1.ts";
 
 const userA = "V1StGXR8_Z5jdHi6B-myT";
 const userB = "V1StGXR8_Z5jdHi6B-myU";
@@ -148,6 +148,20 @@ async function seed() {
 }
 
 describe("public feed", () => {
+  test("returns 503 when D1 rejects a public read at its daily limit", async () => {
+    const limitedEnv: WorkerBindings = {
+      ...env,
+      DB: createStatementReadLimitDatabase(env.DB),
+    };
+
+    const response = await worker.fetch(new Request(`${baseUrl}/api/feed`), limitedEnv);
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      error: "Service is temporarily unavailable. Please try again tomorrow.",
+    });
+  });
+
   test("returns public scrobbles with their listener and artists without a session", async () => {
     await seed();
 

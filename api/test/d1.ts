@@ -11,6 +11,11 @@ export const D1_WRITE_LIMIT_MESSAGE =
   "Upgrade to a paid plan or wait until tomorrow (midnight UTC) to continue. " +
   "See https://developers.cloudflare.com/d1/platform/limits/ for more details.";
 
+export const D1_READ_LIMIT_MESSAGE =
+  "D1_ERROR: Your account has exceeded D1's free tier daily row read limit. " +
+  "Upgrade to a paid plan or wait until tomorrow (midnight UTC) to continue. " +
+  "See https://developers.cloudflare.com/d1/platform/limits/ for more details.";
+
 type D1Value = string | number | boolean | ArrayBuffer | Uint8Array | null;
 
 type D1InputValue = string | number | boolean | Date | null | undefined;
@@ -250,6 +255,7 @@ export function runSql<A, E>(
 }
 
 const writeStatementPattern = /^\s*(insert|update|delete)\b/i;
+const readStatementPattern = /^\s*(select|with)\b/i;
 
 function rejectingStatement(database: D1Database, message: string): D1PreparedStatement {
   const base = database.prepare("SELECT 1");
@@ -297,6 +303,15 @@ export function createStatementWriteLimitDatabase(database: D1Database): D1Datab
     prepare: (sql: string) =>
       writeStatementPattern.test(sql)
         ? rejectingStatement(database, D1_WRITE_LIMIT_MESSAGE)
+        : database.prepare(sql),
+  });
+}
+
+export function createStatementReadLimitDatabase(database: D1Database): D1Database {
+  return wrapDatabase(database, {
+    prepare: (sql: string) =>
+      readStatementPattern.test(sql)
+        ? rejectingStatement(database, D1_READ_LIMIT_MESSAGE)
         : database.prepare(sql),
   });
 }

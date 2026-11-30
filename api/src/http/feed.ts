@@ -2,8 +2,9 @@ import { Effect, Layer } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 
-import { FeedCacheMiddleware, MyFmApi, ServiceUnavailableError } from "../api/index.ts";
+import { FeedCacheMiddleware, MyFmApi } from "../api/index.ts";
 import { Scrobbles } from "../scrobbles/service.ts";
+import { dbErrors } from "./errors.ts";
 
 export const FeedCacheMiddlewareLive = Layer.succeed(FeedCacheMiddleware, (httpEffect) =>
   Effect.gen(function* () {
@@ -37,9 +38,7 @@ export const FeedHandlers = HttpApiBuilder.group(
         .pipe(
           Effect.catchTags({
             InvalidCursorError: () => Effect.fail({ error: "Invalid cursor" as const }),
-            D1QuotaExceededError: (error) =>
-              Effect.fail(new ServiceUnavailableError({ error: error.message })),
-            D1QueryError: (error) => Effect.die(error),
+            ...dbErrors,
           }),
         ),
     );

@@ -1,8 +1,9 @@
 import { Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
-import { CurrentUser, MyFmApi, ServiceUnavailableError } from "../api/index.ts";
+import { CurrentUser, MyFmApi } from "../api/index.ts";
 import { Notifications } from "../notifications/service.ts";
+import { dbErrors } from "./errors.ts";
 
 export const NotificationsHandlers = HttpApiBuilder.group(
   MyFmApi,
@@ -15,13 +16,9 @@ export const NotificationsHandlers = HttpApiBuilder.group(
         Effect.gen(function* () {
           const user = yield* CurrentUser;
 
-          const items = yield* notifications.listUnacknowledged(user.id).pipe(
-            Effect.catchTags({
-              D1QuotaExceededError: (error) =>
-                Effect.fail(new ServiceUnavailableError({ error: error.message })),
-              D1QueryError: (error) => Effect.die(error),
-            }),
-          );
+          const items = yield* notifications
+            .listUnacknowledged(user.id)
+            .pipe(Effect.catchTags(dbErrors));
 
           return { notifications: items };
         }),
@@ -34,9 +31,7 @@ export const NotificationsHandlers = HttpApiBuilder.group(
             Effect.catchTags({
               NotificationNotFoundError: () =>
                 Effect.fail({ error: "Notification not found" as const }),
-              D1QuotaExceededError: (error) =>
-                Effect.fail(new ServiceUnavailableError({ error: error.message })),
-              D1QueryError: (error) => Effect.die(error),
+              ...dbErrors,
             }),
           );
 
