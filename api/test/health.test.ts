@@ -68,6 +68,14 @@ describe("GET /health/ingestion", () => {
     expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({ status: "stale", lastRunStatus: "ok" });
   });
+
+  test("remains healthy after one missed fifteen-minute cron tick", async () => {
+    const at = new Date(Date.now() - 31 * 60_000);
+    await runWithInfra(recordIngestionRun({ at, status: "ok" }), makeWorkerInfraLayer(env));
+    const response = await request("/health/ingestion");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ status: "ok" });
+  });
 });
 
 describe("default Cache-Control", () => {

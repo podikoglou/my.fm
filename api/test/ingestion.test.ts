@@ -7,7 +7,7 @@ import { AuthConfig, AuthService } from "../src/auth/service.ts";
 import { findIngestionRun, recordIngestionRun } from "../src/db/queries/ingestionRuns.ts";
 import { DbLive } from "../src/db/service.ts";
 import { INGESTION_EVENTS } from "../src/ingestion/events.ts";
-import { shouldFetchUser } from "../src/ingestion/schedule.ts";
+import { ACTIVE_WINDOW_MS, shouldFetchUser } from "../src/ingestion/schedule.ts";
 import { Ingestion } from "../src/ingestion/service.ts";
 import { Scrobbles } from "../src/scrobbles/service.ts";
 import { SpotifyClientError, SpotifyQuotaExceededError } from "../src/spotify/errors.ts";
@@ -134,6 +134,7 @@ function runIngestionWith(options: {
   readonly db?: D1Database;
   readonly spotifyLayer: Layer.Layer<SpotifyClient>;
   readonly at?: Date;
+  readonly minIntervalMs?: number;
 }) {
   const db = options.db ?? env.DB;
   const dbLayer = DbLive(db);
@@ -159,7 +160,7 @@ function runIngestionWith(options: {
     Effect.gen(function* () {
       const ingestion = yield* Ingestion;
 
-      yield* ingestion.run(options.at ?? now);
+      yield* ingestion.run(options.at ?? now, options.minIntervalMs);
     }).pipe(Effect.provide(fullLayer)),
   );
 }
@@ -231,6 +232,115 @@ describe("Ingestion.run", () => {
           options: { type: "after", timestamp: cursor.getTime() },
         },
       ]);
+    } finally {
+      logs.restore();
+    }
+  });
+
+  test("backfills a full page before advancing the cursor", async () => {
+    const db = env.DB;
+    await seedUser(db);
+    const cursor = new Date(now.getTime() - 120 * 60_000);
+    await updateRows(
+      db,
+      "users",
+      {
+        lastFetchedAt: cursor,
+        lastRecentTracksFetchTime: cursor,
+      },
+      { id: "user-1" },
+    );
+    const calls: FetchCall[] = [];
+    const logs = captureLogs();
+
+    const first = Array.from({ length: 50 }, (_, i) =>
+      makePlay(new Date(now.getTime() - (i + 1) * 60_000).toISOString(), String(i + 1)),
+    );
+
+    const second = Array.from({ length: 10 }, (_, i) =>
+      makePlay(new Date(now.getTime() - (i + 51) * 60_000).toISOString(), String(i + 51)),
+    );
+
+    try {
+      await runIngestionWith({
+        spotifyLayer: mockSpotifyFor(calls, ({ options }) =>
+          options?.type === "before" ? second : first,
+        ),
+      });
+
+      expect(calls).toHaveLength(2);
+      expect(calls[0]?.options).toEqual({ type: "after", timestamp: cursor.getTime() });
+      expect(calls[1]?.options).toEqual({
+        type: "before",
+        timestamp: new Date(first[49]!.played_at).getTime(),
+      });
+      expect(await selectRows(db, "scrobbles")).toHaveLength(60);
+
+      const [user] = await queryRows<{ lastRecentTracksFetchTime: number }>(
+        db,
+        "SELECT lastRecentTracksFetchTime FROM users WHERE id = ?",
+        ["user-1"],
+      );
+
+      expect(user?.lastRecentTracksFetchTime).toBe(
+        Math.floor(new Date(first[0]!.played_at).getTime() / 1000),
+      );
+    } finally {
+      logs.restore();
+    }
+  });
+
+  test("preserves the cursor and plays when a backfill page fails", async () => {
+    const db = env.DB;
+    await seedUser(db);
+    const cursor = new Date(now.getTime() - 120 * 60_000);
+    await updateRows(
+      db,
+      "users",
+      { lastFetchedAt: cursor, lastRecentTracksFetchTime: cursor },
+      { id: "user-1" },
+    );
+    const calls: FetchCall[] = [];
+    const logs = captureLogs();
+
+    try {
+      await runIngestionWith({
+        spotifyLayer: makeMockSpotifyLayer((accessToken) => ({
+          getRecentlyPlayedTracks: (limit, options) => {
+            calls.push({ accessToken, limit, options });
+
+            return options?.type === "before"
+              ? Effect.fail(
+                  new SpotifyClientError({
+                    status: 500,
+                    reason: null,
+                    requestId: null,
+                    cause: null,
+                  }),
+                )
+              : Effect.succeed({
+                  items: Array.from({ length: 50 }, (_, i) =>
+                    makePlay(
+                      new Date(now.getTime() - (i + 1) * 60_000).toISOString(),
+                      String(i + 1),
+                    ),
+                  ),
+                });
+          },
+        })),
+      });
+
+      expect(calls).toHaveLength(2);
+      expect(await selectRows(db, "scrobbles")).toHaveLength(0);
+
+      const [user] = await queryRows<{ lastRecentTracksFetchTime: number; lastFetchedAt: number }>(
+        db,
+        "SELECT lastRecentTracksFetchTime, lastFetchedAt FROM users WHERE id = ?",
+        ["user-1"],
+      );
+
+      expect(user?.lastRecentTracksFetchTime).toBe(Math.floor(cursor.getTime() / 1000));
+      expect(user?.lastFetchedAt).toBe(cursor.getTime());
     } finally {
       logs.restore();
     }
@@ -662,6 +772,113 @@ describe("shouldFetchUser", () => {
         now,
       ),
     ).toBe(true);
+  });
+
+  test("throttles a failed first fetch without moving the cursor", async () => {
+    const db = env.DB;
+    await seedUser(db);
+    const calls: FetchCall[] = [];
+    const logs = captureLogs();
+
+    const failedLayer = makeMockSpotifyLayer((accessToken) => ({
+      getRecentlyPlayedTracks: (limit, options) => {
+        calls.push({ accessToken, limit, options });
+
+        return Effect.fail(
+          new SpotifyClientError({ status: 500, reason: null, requestId: null, cause: null }),
+        );
+      },
+    }));
+
+    try {
+      await runIngestionWith({ spotifyLayer: failedLayer, minIntervalMs: 2 * 60 * 60_000 });
+      await runIngestionWith({
+        spotifyLayer: failedLayer,
+        at: new Date(now.getTime() + 15 * 60_000),
+        minIntervalMs: 2 * 60 * 60_000,
+      });
+      expect(calls).toHaveLength(1);
+
+      const [user] = await queryRows<{
+        lastRecentTracksFetchTime: number | null;
+        lastFetchedAt: number | null;
+        lastFailedFetchAt: number;
+      }>(
+        db,
+        "SELECT lastRecentTracksFetchTime, lastFetchedAt, lastFailedFetchAt FROM users WHERE id = ?",
+        ["user-1"],
+      );
+
+      expect(user).toEqual({
+        lastRecentTracksFetchTime: null,
+        lastFetchedAt: null,
+        lastFailedFetchAt: now.getTime(),
+      });
+      await runIngestionWith({
+        spotifyLayer: failedLayer,
+        at: new Date(now.getTime() + 2 * 60 * 60_000),
+        minIntervalMs: 2 * 60 * 60_000,
+      });
+      expect(calls).toHaveLength(2);
+    } finally {
+      logs.restore();
+    }
+  });
+
+  test("immediately fetches a reset cursor despite the preview minimum", async () => {
+    const db = env.DB;
+    await seedUser(db);
+    await updateRows(
+      db,
+      "users",
+      { lastFetchedAt: new Date(now.getTime() - 60_000) },
+      { id: "user-1" },
+    );
+    const calls: FetchCall[] = [];
+    const logs = captureLogs();
+
+    try {
+      await runIngestionWith({
+        spotifyLayer: mockSpotifyFor(calls, () => []),
+        minIntervalMs: 2 * 60 * 60_000,
+      });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.options).toBeUndefined();
+    } finally {
+      logs.restore();
+    }
+  });
+
+  test("keeps a listener active for the full active window", async () => {
+    const db = env.DB;
+    await seedUser(db);
+    const calls: FetchCall[] = [];
+    const logs = captureLogs();
+
+    try {
+      await runIngestionWith({
+        spotifyLayer: mockSpotifyFor(calls, () => [
+          makePlay(new Date(now.getTime() - 75 * 60_000).toISOString()),
+        ]),
+      });
+
+      const [user] = await queryRows<{ lastActiveAt: number | null }>(
+        db,
+        "SELECT lastActiveAt FROM users WHERE id = ?",
+        ["user-1"],
+      );
+
+      expect(user?.lastActiveAt).toBe(now.getTime());
+      expect(ACTIVE_WINDOW_MS).toBeGreaterThan(75 * 60_000);
+
+      await runIngestionWith({
+        spotifyLayer: mockSpotifyFor(calls, () => []),
+        at: new Date(now.getTime() + 60 * 60_000),
+      });
+      expect(calls).toHaveLength(2);
+    } finally {
+      logs.restore();
+    }
   });
 
   test("skips inactive user when fetch interval has not elapsed", () => {

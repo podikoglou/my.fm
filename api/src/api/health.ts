@@ -4,9 +4,9 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 /**
  * Age threshold before `/health/ingestion` reports stale.
  *
- * Matches the existing 20-minute cron staleness window.
+ * Allows two missed 15-minute cron ticks before reporting stale.
  */
-export const INGESTION_STALE_AFTER_MS = 20 * 60_000;
+export const INGESTION_STALE_AFTER_MS = 45 * 60_000;
 
 export const HealthOkResponse = Schema.Struct({
   status: Schema.Literal("ok"),

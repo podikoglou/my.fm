@@ -16,6 +16,7 @@ const UserProfileRow = Schema.Struct({
 const UserQueueDataRow = Schema.Struct({
   lastRecentTracksFetchTime: Schema.NullOr(DateFromEpochSeconds),
   lastFetchedAt: Schema.NullOr(DateFromEpochMillis),
+  lastFailedFetchAt: Schema.NullOr(DateFromEpochMillis),
   lastActiveAt: Schema.NullOr(DateFromEpochMillis),
 });
 
@@ -126,7 +127,7 @@ export const findUserQueueDataById = Effect.fn("users.findQueueDataById")(functi
     Request: Schema.Struct({ id: Schema.String }),
     Result: UserQueueDataRow,
     execute: ({ id }) =>
-      sql`SELECT lastRecentTracksFetchTime, lastFetchedAt, lastActiveAt FROM users WHERE id = ${id} LIMIT 1`,
+      sql`SELECT lastRecentTracksFetchTime, lastFetchedAt, lastFailedFetchAt, lastActiveAt FROM users WHERE id = ${id} LIMIT 1`,
   });
 
   const result = yield* asDbError(find({ id }));
@@ -140,8 +141,17 @@ export type UserFetchStateUpdate = {
   readonly lastActiveAt?: Date;
 };
 
+export const recordUserFailedFetch = Effect.fn("users.recordFailedFetch")(function* (
+  userId: User["id"],
+  at: Date,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* asDbError(sql`UPDATE users SET lastFailedFetchAt = ${at.getTime()} WHERE id = ${userId}`);
+});
+
 type UserFetchStateSqlUpdate = {
   lastFetchedAt: number;
+  lastFailedFetchAt: null;
   updated_at: number;
   lastRecentTracksFetchTime?: number;
   lastActiveAt?: number;
@@ -155,6 +165,7 @@ export const updateUserFetchState = Effect.fn("users.updateFetchState")(function
 
   const updates: UserFetchStateSqlUpdate = {
     lastFetchedAt: values.lastFetchedAt.getTime(),
+    lastFailedFetchAt: null,
     updated_at: Date.now(),
   };
 

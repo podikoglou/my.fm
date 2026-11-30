@@ -13,6 +13,7 @@ export const UserRow = Schema.Struct({
   avatarUrl: Schema.NullOr(Schema.String),
   lastRecentTracksFetchTime: Schema.NullOr(DateFromEpochSeconds),
   lastFetchedAt: Schema.NullOr(DateFromEpochMillis),
+  lastFailedFetchAt: Schema.NullOr(DateFromEpochMillis),
   lastActiveAt: Schema.NullOr(DateFromEpochMillis),
   onboarded: Schema.NullOr(BooleanFromInt),
   isPrivate: BooleanFromInt,

@@ -7,21 +7,17 @@ import { findIngestionRun, recordIngestionRun } from "../db/queries/ingestionRun
 import {
   findSpotifyAccounts,
   findUserQueueDataById,
+  recordUserFailedFetch,
   updateUserFetchState,
   type UserFetchStateUpdate,
 } from "../db/queries/users.ts";
 import { D1Client } from "@effect/sql-d1";
 import { SqlClient } from "effect/sql";
 import { Scrobbles } from "../scrobbles/service.ts";
-import type { SpotifyQuotaExceededError } from "../spotify/errors.ts";
-import { SpotifyClient } from "../spotify/service.ts";
+import type { SpotifyClientError, SpotifyQuotaExceededError } from "../spotify/errors.ts";
+import { SpotifyClient, type RecentlyPlayedOptions, type SpotifyPlay } from "../spotify/service.ts";
 import { INGESTION_EVENTS, logIngestionEvent, logIngestionFailure } from "./events.ts";
-import {
-  ACTIVE_FETCH_INTERVAL_MS,
-  computeQuotaBlock,
-  shouldFetchUser,
-  toPlayRecord,
-} from "./schedule.ts";
+import { ACTIVE_WINDOW_MS, computeQuotaBlock, shouldFetchUser, toPlayRecord } from "./schedule.ts";
 
 export interface IngestionApi {
   readonly run: (now?: Date, minIntervalMs?: number) => Effect.Effect<void>;
@@ -186,36 +182,82 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
 
         const cursor = userState.lastRecentTracksFetchTime;
 
-        const pageResult = yield* client
-          .getRecentlyPlayedTracks(
-            RECENTLY_PLAYED_LIMIT,
-            cursor ? { type: "after", timestamp: cursor.getTime() } : undefined,
-          )
-          .pipe(
-            Effect.map((page) => ({ ok: true as const, items: page.items })),
-            Effect.catchTag("SpotifyQuotaExceededError", (error) =>
-              Effect.succeed({ ok: false as const, kind: "spotify-quota" as const, error }),
-            ),
-            Effect.catchTag("SpotifyClientError", (error) =>
-              Effect.succeed({ ok: false as const, kind: "error" as const, error }),
-            ),
-          );
+        const plays: SpotifyPlay[] = [];
+        let before: number | null = null;
 
-        if (!pageResult.ok) {
-          if (pageResult.kind === "spotify-quota") {
-            return { kind: "spotify-quota", error: pageResult.error };
+        // Spotify returns newest first. `after` alone can truncate at 50; walk
+        // older pages with `before` only when a page is full, then commit once.
+        while (true) {
+          const options: RecentlyPlayedOptions | undefined =
+            before !== null
+              ? { type: "before" as const, timestamp: before }
+              : cursor
+                ? { type: "after" as const, timestamp: cursor.getTime() }
+                : undefined;
+
+          const pageResult:
+            | { readonly ok: true; readonly items: ReadonlyArray<SpotifyPlay> }
+            | {
+                readonly ok: false;
+                readonly kind: "spotify-quota";
+                readonly error: SpotifyQuotaExceededError;
+              }
+            | { readonly ok: false; readonly kind: "error"; readonly error: SpotifyClientError } =
+            yield* client.getRecentlyPlayedTracks(RECENTLY_PLAYED_LIMIT, options).pipe(
+              Effect.map((page) => ({ ok: true as const, items: page.items })),
+              Effect.catchTag("SpotifyQuotaExceededError", (error) =>
+                Effect.succeed({ ok: false as const, kind: "spotify-quota" as const, error }),
+              ),
+              Effect.catchTag("SpotifyClientError", (error) =>
+                Effect.succeed({ ok: false as const, kind: "error" as const, error }),
+              ),
+            );
+
+          if (!pageResult.ok) {
+            if (pageResult.kind === "spotify-quota") {
+              return { kind: "spotify-quota", error: pageResult.error };
+            }
+
+            yield* logIngestionFailure(
+              INGESTION_EVENTS.accountFailed,
+              account.userId,
+              pageResult.error,
+            );
+
+            return { kind: "failed" };
           }
 
-          yield* logIngestionFailure(
-            INGESTION_EVENTS.accountFailed,
-            account.userId,
-            pageResult.error,
+          const page: ReadonlyArray<SpotifyPlay> = pageResult.items;
+          const oldest: SpotifyPlay | undefined = page.at(-1);
+          const oldestMs: number | null = oldest ? Date.parse(oldest.played_at) : null;
+
+          if (
+            page.some((play) => !Number.isFinite(Date.parse(play.played_at))) ||
+            (oldestMs !== null && before !== null && oldestMs >= before)
+          ) {
+            yield* logIngestionFailure(
+              INGESTION_EVENTS.accountFailed,
+              account.userId,
+              new Error("Spotify history did not advance"),
+            );
+
+            return { kind: "failed" };
+          }
+
+          plays.push(
+            ...page.filter((play) => !cursor || Date.parse(play.played_at) > cursor.getTime()),
           );
 
-          return { kind: "failed" };
-        }
+          if (
+            page.length < RECENTLY_PLAYED_LIMIT ||
+            oldestMs === null ||
+            (cursor && oldestMs <= cursor.getTime())
+          ) {
+            break;
+          }
 
-        const plays = pageResult.items;
+          before = oldestMs;
+        }
 
         const recordsResult = yield* Effect.tryPromise({
           try: () => Promise.all(plays.map((play) => toPlayRecord(account.userId, play))),
@@ -280,7 +322,7 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
             newestPlayDate = date;
           }
 
-          if (now.getTime() - date.getTime() < ACTIVE_FETCH_INTERVAL_MS) {
+          if (now.getTime() - date.getTime() < ACTIVE_WINDOW_MS) {
             hasRecentPlay = true;
           }
         }
@@ -331,7 +373,10 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
         return { kind: "ok", plays: plays.length, skipped: false };
       });
 
-      const run = Effect.fn("Ingestion.run")(function* (nowOverride?: Date, minIntervalMs = 0) {
+      const run = Effect.fn("Ingestion.run")(function* (
+        nowOverride?: Date,
+        minIntervalMs: number = 0,
+      ) {
         const nowMs = yield* Clock.currentTimeMillis;
         const now = nowOverride ?? new Date(nowMs);
 
@@ -423,6 +468,16 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
 
           if (outcome.kind === "failed") {
             failures += 1;
+
+            if (minIntervalMs > 0) {
+              yield* recordUserFailedFetch(account.userId, now).pipe(
+                Effect.catchTag("D1QuotaExceededError", (error) => logD1Quota(error)),
+                Effect.catchTag("D1QueryError", (error) =>
+                  logIngestionFailure(INGESTION_EVENTS.accountFailed, account.userId, error),
+                ),
+              );
+            }
+
             continue;
           }
 

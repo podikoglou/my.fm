@@ -56,6 +56,41 @@ describe("getSpotifyQuotaError", () => {
 });
 
 describe("SpotifyClient.getRecentlyPlayedTracks", () => {
+  test("sends the before cursor without an after cursor", async () => {
+    const requested: URL[] = [];
+
+    network.use(
+      http.get("https://api.spotify.com/v1/me/player/recently-played", ({ request }) => {
+        requested.push(new URL(request.url));
+
+        return Response.json({
+          href: request.url,
+          items: [],
+          limit: 50,
+          next: null,
+          cursors: { after: null, before: null },
+          total: 0,
+        });
+      }),
+    );
+
+    const exit = await runWithSpotify(
+      Effect.gen(function* () {
+        const spotify = yield* SpotifyClient;
+
+        return yield* spotify.forAccessToken("token-1").getRecentlyPlayedTracks(50, {
+          type: "before",
+          timestamp: 1_784_000_000_000,
+        });
+      }),
+    );
+
+    expect(Exit.isSuccess(exit)).toBe(true);
+    expect(requested).toHaveLength(1);
+    expect(requested[0]?.searchParams.get("before")).toBe("1784000000000");
+    expect(requested[0]?.searchParams.has("after")).toBe(false);
+  });
+
   test("turns a 429 into a quota error with the retry delay", async () => {
     network.use(
       http.get("https://api.spotify.com/v1/me/player/recently-played", async () =>

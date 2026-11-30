@@ -18,6 +18,7 @@ export const ACTIVE_WINDOW_MS = 90 * 60_000;
 
 export interface UserScheduleState {
   readonly lastFetchedAt: Date | null;
+  readonly lastFailedFetchAt?: Date | null;
   readonly lastActiveAt: Date | null;
   readonly lastRecentTracksFetchTime?: Date | null;
 }
@@ -33,10 +34,18 @@ export function isUserActive(lastActiveAt: Date | null, now: Date): boolean {
 /**
  * Decide whether an account's history interval has elapsed.
  *
- * Returns `true` immediately when the user has never been fetched or when
- * their cursor was reset to `null`.
+ * A reset cursor gets an immediate read, except while a failed preview read
+ * is cooling down. The Spotify cursor is never used to track failed attempts.
  */
 export function shouldFetchUser(user: UserScheduleState, now: Date, minIntervalMs = 0): boolean {
+  if (
+    minIntervalMs > 0 &&
+    user.lastFailedFetchAt &&
+    now.getTime() - user.lastFailedFetchAt.getTime() < minIntervalMs
+  ) {
+    return false;
+  }
+
   if (!user.lastFetchedAt || user.lastRecentTracksFetchTime === null) {
     return true;
   }

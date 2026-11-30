@@ -42,7 +42,7 @@ export interface SpotifyPlay {
 }
 
 export interface RecentlyPlayedOptions {
-  readonly type: "after";
+  readonly type: "after" | "before";
   readonly timestamp: number;
 }
 

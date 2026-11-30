@@ -62,8 +62,9 @@ Both stages check due listeners every 15 minutes. Live reads active history at
 most hourly and quiet history at most every two hours; preview enforces a
 two-hour minimum even for active listeners because its duplicate Spotify reads
 consume the same quota. Each response
-holds at most 50 plays; sustained listening faster than 50 plays between
-checks can leave gaps. For lower latency or more users, request Spotify
+holds at most 50 plays; a full response requests older pages before advancing
+the cursor. Spotify may not expose history beyond its recent-play window, so
+long gaps can still lose plays. For lower latency or more users, request Spotify
 extended quota rather than shortening the backoff after a 429.
 
 ## Free plan limits
