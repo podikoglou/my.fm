@@ -473,12 +473,13 @@ test("reads through all MCP tools with REST bounds and owner-only private access
 
   const playTime = Date.parse("2026-11-01T00:30:00Z") / 1000;
 
-  const inRange = async (since: number, until: number) => {
+  const inRange = async (since: number, until: number, cursor?: string) => {
     const result = await callTool(accessToken, "get_recent_scrobbles", {
       username: "owner",
       limit: 1,
       since,
       until,
+      cursor,
     });
 
     return Schema.decodeUnknownSync(RecentScrobblesSchema)(JSON.parse(text(result)).items);
@@ -487,6 +488,7 @@ test("reads through all MCP tools with REST bounds and owner-only private access
   expect(await inRange(playTime, playTime + 1)).toHaveLength(1);
   expect(await inRange(playTime + 1, playTime + 2)).toEqual([]);
   expect(await inRange(playTime - 1, playTime)).toEqual([]);
+  expect(await inRange(playTime - 1, playTime, first.nextCursor ?? undefined)).toEqual([]);
 
   const me = await callTool(accessToken, "get_me");
   expect(me.isError).not.toBe(true);
@@ -505,9 +507,7 @@ test("reads through all MCP tools with REST bounds and owner-only private access
     expect(text(result)).not.toContain("avatarUrl");
   }
 
-  const recent = await callTool(accessToken, "get_recent_scrobbles", {
-    username: "owner",
-  });
+  const recent = await callTool(accessToken, "get_recent_scrobbles");
 
   expect(
     Schema.decodeUnknownSync(RecentScrobblesSchema)(JSON.parse(text(recent)).items),
@@ -528,7 +528,6 @@ test("reads through all MCP tools with REST bounds and owner-only private access
   expect(capped.isError).toBe(true);
 
   const months = await callTool(accessToken, "get_scrobble_months", {
-    username: "owner",
     timeZone: "America/Los_Angeles",
   });
 
@@ -548,11 +547,16 @@ test("reads through all MCP tools with REST bounds and owner-only private access
 
   expect(JSON.parse(text(withImages)).items[0].album).toEqual({ name: "", imageUrl: "" });
 
-  const summary = await callTool(accessToken, "get_summary", { username: "owner" });
+  const summary = await callTool(accessToken, "get_summary");
   expect(JSON.parse(text(summary))).toMatchObject({
     totalScrobbles: 9,
     topTracks: [{ name: "Private song", plays: 9, share: 1 }],
   });
+  const weekly = await callTool(accessToken, "get_top", { period: "week", kind: "tracks" });
+  expect(JSON.parse(text(weekly))).toMatchObject({ kind: "tracks" });
+  expect((await callTool(accessToken, "get_summary", { period: "week", until: 0 })).isError).toBe(
+    true,
+  );
   expect(
     (await callTool(accessToken, "get_top", { username: "owner", kind: "tracks", limit: 51 }))
       .isError,
@@ -600,10 +604,39 @@ test("returns 50 recent plays by default and accepts a full 200-play page", asyn
       trackName: "Song",
     })),
   );
+  await insertRows(env.DB, "albums", {
+    spotifyUri: "spotify:album:1",
+    name: "Album",
+    releaseDate: "1999",
+    totalTracks: 1,
+    albumType: "album",
+    imageUrl: "",
+  });
+  await updateRows(
+    env.DB,
+    "scrobbles",
+    { albumSpotifyUri: "spotify:album:1" },
+    {
+      id: (199).toString(16).padStart(32, "0"),
+    },
+  );
   const accessToken = await token(owner.cookie);
 
   const page = await callTool(accessToken, "get_recent_scrobbles", { username: "pages" });
-  expect(JSON.parse(text(page)).items).toHaveLength(50);
+  const { items } = JSON.parse(text(page));
+  expect(items).toHaveLength(50);
+  expect(items[0].album).toEqual({ name: "Album" });
+
+  const dates = await callTool(accessToken, "get_recent_scrobbles", {
+    username: "pages",
+    include: ["albumReleaseDate"],
+    limit: 2,
+  });
+
+  expect(JSON.parse(text(dates)).items).toMatchObject([
+    { album: { releaseDate: "1999" } },
+    { album: { releaseDate: null } },
+  ]);
 
   const full = await callTool(accessToken, "get_recent_scrobbles", {
     username: "pages",

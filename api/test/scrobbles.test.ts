@@ -2,7 +2,8 @@ import { env } from "cloudflare:workers";
 import { Effect, Layer, Schema } from "effect";
 import { describe, expect, test } from "vitest";
 
-import { countScrobblesByMonth, findRecentScrobblesByUserId } from "../src/db/queries/scrobbles.ts";
+import { countScrobblesByMonth } from "../src/db/queries/scrobbles.ts";
+import { findRecentScrobblesByUserId } from "../src/db/queries/recent-plays.ts";
 import { DbLive } from "../src/db/service.ts";
 import { Scrobbles } from "../src/scrobbles/service.ts";
 import { Users } from "../src/users/service.ts";
@@ -53,11 +54,10 @@ async function seed() {
     { trackSpotifyUri: "spotify:track:1", artistSpotifyUri: "spotify:artist:1", position: 0 },
   ]);
 
-  await insertRows(env.DB, "album_artists", {
-    albumSpotifyUri: "spotify:album:1",
-    artistSpotifyUri: "spotify:artist:1",
-    position: 0,
-  });
+  await insertRows(env.DB, "album_artists", [
+    { albumSpotifyUri: "spotify:album:1", artistSpotifyUri: "spotify:artist:1", position: 1 },
+    { albumSpotifyUri: "spotify:album:1", artistSpotifyUri: "spotify:artist:2", position: 0 },
+  ]);
 
   await insertRows(env.DB, "scrobbles", [
     {
@@ -88,6 +88,26 @@ function runScrobbles<A, E>(effect: Effect.Effect<A, E, Scrobbles>) {
 }
 
 describe("scrobble service visibility and validation", () => {
+  test("includes undated plays in offset history and ends cursor history at the last dated play", async () => {
+    const { db } = await seed();
+    await insertRows(db, "scrobbles", { id: "undated", userId, scrobbleDate: null });
+
+    const [offset, page] = await runScrobbles(
+      Effect.gen(function* () {
+        const service = yield* Scrobbles;
+
+        return yield* Effect.all([
+          service.getRecent({ username: "alex", offset: 2, limit: 1 }),
+          service.getRecentPage({ username: "alex", limit: 2 }),
+        ]);
+      }),
+    );
+
+    expect(offset.map(({ id }) => id)).toEqual(["undated"]);
+    expect(page.items.map(({ id }) => id)).toEqual(["scrobble-new", "scrobble-old"]);
+    expect(page.nextCursor).toBeNull();
+  });
+
   test("hides a private profile's scrobbles and months from other users and the public feed", async () => {
     await seed();
 
@@ -193,7 +213,10 @@ describe("scrobble queries", () => {
       "Second Artist",
     ]);
     expect(scrobble?.album?.name).toBe("An Album");
-    expect(scrobble?.album?.artists[0]?.name).toBe("First Artist");
+    expect(scrobble?.album?.artists.map(({ name }) => name)).toEqual([
+      "Second Artist",
+      "First Artist",
+    ]);
   });
 
   test("projects unlinked scrobbles from stored fallback names and cover art", async () => {
@@ -233,11 +256,13 @@ describe("scrobble queries", () => {
 
     const recent = await runSql(
       db,
-      findRecentScrobblesByUserId(userId, {
-        before: new Date("2026-11-11T00:00:00.000Z"),
-        offset: 0,
-        limit: 8,
-      }),
+      findRecentScrobblesByUserId(
+        userId,
+        { offset: 0, limit: 8 },
+        {
+          until: Date.parse("2026-11-11T00:00:00.000Z") / 1000,
+        },
+      ),
     );
 
     expect(recent.map((scrobble) => scrobble.id)).toEqual(["scrobble-old"]);

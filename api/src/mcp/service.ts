@@ -7,6 +7,8 @@ import { NanoidSchema } from "../api/validators.ts";
 import {
   DEFAULT_SAMPLE_SIZE,
   DEFAULT_TOP_LIMIT,
+  chartPeriodFields,
+  type ChartRange,
   StatsInputSchemas,
   TimelineBucketSchema,
   TopKindSchema,
@@ -30,6 +32,12 @@ const GetMeInputSchema = Schema.Struct({});
 
 const NonEmptyString = Schema.String.check(Schema.isMinLength(1));
 
+const ListenerUsername = Schema.optionalKey(
+  NonEmptyString.annotate({
+    description: "Defaults to the signed-in listener. Supply a username to read another profile.",
+  }),
+);
+
 const GetUserInputSchema = Schema.Struct({
   username: Schema.optional(NonEmptyString),
   id: Schema.optional(NanoidSchema),
@@ -43,7 +51,7 @@ const DEFAULT_RECENT_LIMIT = 50;
 
 const GetRecentScrobblesInputSchema = Schema.Struct({
   include: Schema.optionalKey(RecentExtras),
-  username: NonEmptyString,
+  username: ListenerUsername,
   since: Schema.optionalKey(
     StatsInputSchemas.unixSeconds.annotate({
       description:
@@ -72,7 +80,7 @@ const GetRecentScrobblesInputSchema = Schema.Struct({
 }).check(exclusiveRange);
 
 const GetScrobbleMonthsInputSchema = Schema.Struct({
-  username: NonEmptyString,
+  username: ListenerUsername,
   timeZone: Schema.optional(TimeZoneSchema),
 });
 
@@ -87,26 +95,45 @@ const StatsRangeFields = {
   until: Schema.optional(StatsInputSchemas.unixSeconds),
 };
 
+const validToolChartRange = Schema.makeFilter<ChartRange & { range?: string }>(
+  ({ period, range, since, until, timeZone }) => {
+    if (range !== undefined && period !== undefined) return "Use range or period, not both";
+    if (
+      (range !== undefined || period !== undefined) &&
+      (since !== undefined || until !== undefined)
+    ) {
+      return "Use a named range or explicit since/until, not both";
+    }
+    if (timeZone !== undefined && range === undefined && period !== "today") {
+      return "timeZone requires a calendar range or period=today";
+    }
+    return true;
+  },
+);
+
 const GetSummaryInputSchema = Schema.Struct({
-  username: Schema.String,
+  username: ListenerUsername,
   ...StatsRangeFields,
-}).check(exclusiveRange);
+  period: chartPeriodFields.period,
+}).check(validToolChartRange);
 
 const GetTopInputSchema = Schema.Struct({
-  username: Schema.String,
+  q: Schema.optionalKey(StatsInputSchemas.nameQuery),
+  username: ListenerUsername,
   kind: TopKindSchema,
   limit: Schema.optional(StatsInputSchemas.topLimit),
   ...StatsRangeFields,
-}).check(exclusiveRange);
+  period: chartPeriodFields.period,
+}).check(validToolChartRange);
 
 const GetTimelineInputSchema = Schema.Struct({
-  username: Schema.String,
+  username: ListenerUsername,
   bucket: TimelineBucketSchema,
   ...StatsRangeFields,
 }).check(exclusiveRange);
 
 const GetSampleInputSchema = Schema.Struct({
-  username: Schema.String,
+  username: ListenerUsername,
   size: Schema.optional(StatsInputSchemas.sampleSize),
   seed: Schema.optional(StatsInputSchemas.sampleSeed),
   ...StatsRangeFields,
@@ -114,6 +141,8 @@ const GetSampleInputSchema = Schema.Struct({
 
 const RANGE_HINT =
   "Optional since/until are Unix seconds bounding the scrobbles considered (until is exclusive).";
+
+const CHART_HINT = `Use a named period for standard charts, or request an exact range. ${RANGE_HINT}`;
 
 function toToolInputSchema(schema: Schema.Top): Tool["inputSchema"] {
   const doc = Schema.toJsonSchemaDocument(schema);
@@ -159,13 +188,13 @@ const MCP_TOOLS: ReadonlyArray<Tool> = [
   },
   {
     name: "get_summary",
-    description: `Quick taste profile and library envelope: total scrobbles, first and last play, distinct artists, albums and tracks, and the top five of each. ${RANGE_HINT}`,
+    description: `Quick taste profile and library envelope: total scrobbles, first and last play, distinct artists, albums and tracks, and the top five of each. ${CHART_HINT}`,
     annotations: TOOL_ANNOTATIONS,
     inputSchema: toToolInputSchema(GetSummaryInputSchema),
   },
   {
     name: "get_top",
-    description: `Ranked artists, albums, or tracks with play count, share of all scrobbles, and first/last seen in the range. An artist is the lead credited artist. limit defaults to 10. ${RANGE_HINT}`,
+    description: `Ranked artists, albums, or tracks with play count, share of all scrobbles, and first/last seen in the range. Use q to find entities whose name contains the given text before limiting the results. distinct counts matching entities. An artist is the lead credited artist. limit defaults to 10. ${CHART_HINT}`,
     annotations: TOOL_ANNOTATIONS,
     inputSchema: toToolInputSchema(GetTopInputSchema),
   },
@@ -333,6 +362,7 @@ export class McpService extends Context.Service<McpService, McpServiceApi>()(
                   .getRecentPage(
                     {
                       ...input,
+                      includeAlbumReleaseDate: input.include?.includes("albumReleaseDate"),
                       includeAlbumArtists: input.include?.includes("albumArtists") ?? false,
                     },
                     userId,

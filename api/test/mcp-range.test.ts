@@ -58,7 +58,10 @@ test("keeps the first page's local day when a cursor crosses midnight", async ()
 
   const args = { username: "calendar", range: "today", timeZone: "Europe/Athens" };
 
-  const call = (name: string, extra: { limit?: number; cursor?: string; since?: number } = {}) =>
+  const call = (
+    name: string,
+    extra: { limit?: number; cursor?: string; since?: number; period?: string } = {},
+  ) =>
     Effect.runPromise(
       Effect.flatMap(McpService, (mcp) =>
         mcp.callTool(userId, { name, arguments: { ...args, ...extra } }),
@@ -98,6 +101,7 @@ test("keeps the first page's local day when a cursor crosses midnight", async ()
       nextCursor: null,
     });
     expect((await call("get_summary", { since: 0 })).isError).toBe(true);
+    expect((await call("get_summary", { period: "today" })).isError).toBe(true);
   } finally {
     vi.useRealTimers();
   }
