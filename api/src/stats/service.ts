@@ -29,7 +29,11 @@ export type StatsRangeInput = ScrobbleRange & { readonly username?: string };
 
 type ChartInput = ChartRange & { readonly username?: string };
 
-export type TopInput = ChartInput & { readonly kind: TopKind; readonly limit: number };
+export type TopInput = ChartInput & {
+  readonly kind: TopKind;
+  readonly limit: number;
+  readonly q?: string;
+};
 
 export type TimelineInput = StatsRangeInput & {
   readonly bucket: CalendarUnit;
@@ -197,6 +201,7 @@ export class Stats extends Context.Service<Stats, StatsApi>()("@my.fm/api/stats/
           findTopEntities(profile.id, {
             ...(yield* chartRange(input)),
             kinds: [input.kind],
+            q: input.q,
             limit: input.limit,
           }),
         );
