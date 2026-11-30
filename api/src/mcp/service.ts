@@ -98,15 +98,18 @@ const StatsRangeFields = {
 const validToolChartRange = Schema.makeFilter<ChartRange & { range?: string }>(
   ({ period, range, since, until, timeZone }) => {
     if (range !== undefined && period !== undefined) return "Use range or period, not both";
+
     if (
       (range !== undefined || period !== undefined) &&
       (since !== undefined || until !== undefined)
     ) {
       return "Use a named range or explicit since/until, not both";
     }
+
     if (timeZone !== undefined && range === undefined && period !== "today") {
       return "timeZone requires a calendar range or period=today";
     }
+
     return true;
   },
 );
