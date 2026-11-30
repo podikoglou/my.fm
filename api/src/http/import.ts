@@ -11,9 +11,9 @@ import {
   ImportUnprocessableError,
   InternalServerError,
   MyFmApi,
-  ServiceUnavailableError,
 } from "../api/index.ts";
 import { Imports } from "../import/service.ts";
+import { quotaError } from "./errors.ts";
 
 const GENERIC_SERVER_ERROR = "Something went wrong. Please try again.";
 
@@ -30,8 +30,7 @@ export const ImportHandlers = HttpApiBuilder.group(
 
           const latest = yield* imports.latestForUser(user.id).pipe(
             Effect.catchTags({
-              D1QuotaExceededError: (error) =>
-                Effect.fail(new ServiceUnavailableError({ error: error.message })),
+              ...quotaError,
               D1QueryError: () =>
                 Effect.fail(new InternalServerError({ error: GENERIC_SERVER_ERROR })),
             }),
@@ -50,8 +49,7 @@ export const ImportHandlers = HttpApiBuilder.group(
                 Effect.fail(new ImportConflictError({ error: error.error })),
               ImportRateLimitError: (error) =>
                 Effect.fail(new ImportTooManyRequestsError({ error: error.error })),
-              D1QuotaExceededError: (error) =>
-                Effect.fail(new ServiceUnavailableError({ error: error.message })),
+              ...quotaError,
               D1QueryError: () =>
                 Effect.fail(new InternalServerError({ error: GENERIC_SERVER_ERROR })),
             }),
@@ -110,8 +108,7 @@ export const ImportHandlers = HttpApiBuilder.group(
                   Effect.fail(new ImportConflictError({ error: error.error })),
                 ImportValidationError: (error) =>
                   Effect.fail(new ImportUnprocessableError({ error: error.error })),
-                D1QuotaExceededError: (error) =>
-                  Effect.fail(new ServiceUnavailableError({ error: error.message })),
+                ...quotaError,
                 D1QueryError: () =>
                   Effect.fail(new InternalServerError({ error: GENERIC_SERVER_ERROR })),
                 ImportsStorageError: () =>

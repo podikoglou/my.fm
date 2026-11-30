@@ -1,8 +1,9 @@
 import { Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
-import { CurrentUser, MyFmApi, OptionalSession, ServiceUnavailableError } from "../api/index.ts";
+import { CurrentUser, MyFmApi, OptionalSession } from "../api/index.ts";
 import { Users } from "../users/service.ts";
+import { dbErrors, profileErrors } from "./errors.ts";
 
 export const UserHandlers = HttpApiBuilder.group(
   MyFmApi,
@@ -16,43 +17,25 @@ export const UserHandlers = HttpApiBuilder.group(
         Effect.gen(function* () {
           const session = yield* OptionalSession;
 
-          return yield* users.viewProfileByUsername(query.username, session?.userId).pipe(
-            Effect.catchTags({
-              UserNotFoundError: () => Effect.fail({ error: "User not found" as const }),
-              ProfilePrivateError: () => Effect.fail({ error: "Profile is private" as const }),
-              D1QuotaExceededError: (error) =>
-                Effect.fail(new ServiceUnavailableError({ error: error.message })),
-              D1QueryError: (error) => Effect.die(error),
-            }),
-          );
+          return yield* users
+            .viewProfileByUsername(query.username, session?.userId)
+            .pipe(Effect.catchTags({ ...profileErrors, ...dbErrors }));
         }),
       )
       .handle("byId", ({ query }) =>
         Effect.gen(function* () {
           const session = yield* OptionalSession;
 
-          return yield* users.viewProfileById(query.id, session?.userId).pipe(
-            Effect.catchTags({
-              UserNotFoundError: () => Effect.fail({ error: "User not found" as const }),
-              ProfilePrivateError: () => Effect.fail({ error: "Profile is private" as const }),
-              D1QuotaExceededError: (error) =>
-                Effect.fail(new ServiceUnavailableError({ error: error.message })),
-              D1QueryError: (error) => Effect.die(error),
-            }),
-          );
+          return yield* users
+            .viewProfileById(query.id, session?.userId)
+            .pipe(Effect.catchTags({ ...profileErrors, ...dbErrors }));
         }),
       )
       .handle("updateSettings", ({ payload }) =>
         Effect.gen(function* () {
           const user = yield* CurrentUser;
 
-          return yield* users.updateSettings(user.id, payload).pipe(
-            Effect.catchTags({
-              D1QuotaExceededError: (error) =>
-                Effect.fail(new ServiceUnavailableError({ error: error.message })),
-              D1QueryError: (error) => Effect.die(error),
-            }),
-          );
+          return yield* users.updateSettings(user.id, payload).pipe(Effect.catchTags(dbErrors));
         }),
       )
       .handle("onboard", ({ payload }) =>
@@ -61,11 +44,9 @@ export const UserHandlers = HttpApiBuilder.group(
 
           return yield* users.onboard(user.id, payload).pipe(
             Effect.catchTags({
-              UserNotFoundError: () => Effect.fail({ error: "User not found" as const }),
+              UserNotFoundError: profileErrors.UserNotFoundError,
               AlreadyOnboardedError: () => Effect.fail({ error: "Already onboarded" as const }),
-              D1QuotaExceededError: (error) =>
-                Effect.fail(new ServiceUnavailableError({ error: error.message })),
-              D1QueryError: (error) => Effect.die(error),
+              ...dbErrors,
             }),
           );
         }),

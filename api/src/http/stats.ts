@@ -1,9 +1,10 @@
 import { Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
-import { MyFmApi, OptionalSession, ServiceUnavailableError } from "../api/index.ts";
+import { MyFmApi, OptionalSession } from "../api/index.ts";
 import { DEFAULT_SAMPLE_SIZE, DEFAULT_TOP_LIMIT, TIMELINE_TOO_LONG } from "../api/stats.ts";
 import { Stats } from "../stats/service.ts";
+import { dbErrors, profileErrors } from "./errors.ts";
 
 export const StatsHandlers = HttpApiBuilder.group(
   MyFmApi,
@@ -18,11 +19,8 @@ export const StatsHandlers = HttpApiBuilder.group(
 
           return yield* stats.getSummary(query, session?.userId).pipe(
             Effect.catchTags({
-              UserNotFoundError: () => Effect.fail({ error: "User not found" as const }),
-              ProfilePrivateError: () => Effect.fail({ error: "Profile is private" as const }),
-              D1QuotaExceededError: (error) =>
-                Effect.fail(new ServiceUnavailableError({ error: error.message })),
-              D1QueryError: (error) => Effect.die(error),
+              ...profileErrors,
+              ...dbErrors,
             }),
           );
         }),
@@ -35,11 +33,8 @@ export const StatsHandlers = HttpApiBuilder.group(
             .getTop({ ...query, limit: query.limit ?? DEFAULT_TOP_LIMIT }, session?.userId)
             .pipe(
               Effect.catchTags({
-                UserNotFoundError: () => Effect.fail({ error: "User not found" as const }),
-                ProfilePrivateError: () => Effect.fail({ error: "Profile is private" as const }),
-                D1QuotaExceededError: (error) =>
-                  Effect.fail(new ServiceUnavailableError({ error: error.message })),
-                D1QueryError: (error) => Effect.die(error),
+                ...profileErrors,
+                ...dbErrors,
               }),
             );
         }),
@@ -52,11 +47,8 @@ export const StatsHandlers = HttpApiBuilder.group(
             .getTimeline({ ...query, timeZone: query.timeZone ?? "UTC" }, session?.userId)
             .pipe(
               Effect.catchTags({
-                UserNotFoundError: () => Effect.fail({ error: "User not found" as const }),
-                ProfilePrivateError: () => Effect.fail({ error: "Profile is private" as const }),
-                D1QuotaExceededError: (error) =>
-                  Effect.fail(new ServiceUnavailableError({ error: error.message })),
-                D1QueryError: (error) => Effect.die(error),
+                ...profileErrors,
+                ...dbErrors,
                 TimelineTooLongError: () => Effect.fail({ error: TIMELINE_TOO_LONG } as const),
               }),
             );
@@ -77,11 +69,8 @@ export const StatsHandlers = HttpApiBuilder.group(
             )
             .pipe(
               Effect.catchTags({
-                UserNotFoundError: () => Effect.fail({ error: "User not found" as const }),
-                ProfilePrivateError: () => Effect.fail({ error: "Profile is private" as const }),
-                D1QuotaExceededError: (error) =>
-                  Effect.fail(new ServiceUnavailableError({ error: error.message })),
-                D1QueryError: (error) => Effect.die(error),
+                ...profileErrors,
+                ...dbErrors,
               }),
             );
         }),
