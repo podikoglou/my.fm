@@ -7,14 +7,14 @@ export const SPOTIFY_QUOTA_FALLBACK_SECONDS = 30 * 60;
 /** Maximum Spotify quota block duration (24 hours). */
 export const SPOTIFY_QUOTA_MAX_SECONDS = 24 * 60 * 60;
 
-/** Active listeners are polled every 3 minutes. */
-export const ACTIVE_FETCH_INTERVAL_MS = 3 * 60_000;
+/** A full Spotify history page holds 50 plays, so an hourly active read leaves room for normal listening. */
+export const ACTIVE_FETCH_INTERVAL_MS = 60 * 60_000;
 
-/** Inactive users are polled every 10 minutes. */
-export const INACTIVE_FETCH_INTERVAL_MS = 10 * 60_000;
+/** Quiet accounts need fewer reads from the developer-account-wide Spotify quota. */
+export const INACTIVE_FETCH_INTERVAL_MS = 2 * 60 * 60_000;
 
-/** A user stays active for 15 minutes after their latest recent play. */
-export const ACTIVE_WINDOW_MS = 15 * 60_000;
+/** Activity survives the next hourly check, even though no plays arrive between checks. */
+export const ACTIVE_WINDOW_MS = 90 * 60_000;
 
 export interface UserScheduleState {
   readonly lastFetchedAt: Date | null;
@@ -36,7 +36,7 @@ export function isUserActive(lastActiveAt: Date | null, now: Date): boolean {
  * Returns `true` immediately when the user has never been fetched or when
  * their cursor was reset to `null`.
  */
-export function shouldFetchUser(user: UserScheduleState, now: Date): boolean {
+export function shouldFetchUser(user: UserScheduleState, now: Date, minIntervalMs = 0): boolean {
   if (!user.lastFetchedAt || user.lastRecentTracksFetchTime === null) {
     return true;
   }
@@ -45,7 +45,7 @@ export function shouldFetchUser(user: UserScheduleState, now: Date): boolean {
     ? ACTIVE_FETCH_INTERVAL_MS
     : INACTIVE_FETCH_INTERVAL_MS;
 
-  return now.getTime() - user.lastFetchedAt.getTime() >= intervalMs;
+  return now.getTime() - user.lastFetchedAt.getTime() >= Math.max(intervalMs, minIntervalMs);
 }
 
 export function computeQuotaBlock(retryAfterSeconds: number | null, now: Date): Date {

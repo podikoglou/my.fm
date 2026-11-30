@@ -52,6 +52,20 @@ rather than enforcing a quota. Counters are keyed by namespace id, which is
 account-scoped: a stage that declares the same id as another counts against the
 same budget.
 
+Spotify's development-mode quota is separate from those Cloudflare bindings and
+from Spotify's 30-second rate limit. It is shared by every development app under
+the same Spotify developer account, including live and preview. Spotify does
+not publish the bucket size. Ingestion honors a 429's `Retry-After`; the
+run-complete log now records the `QUOTA_EXCEEDED` reason when Spotify supplies it.
+
+Both stages check due listeners every 15 minutes. Live reads active history at
+most hourly and quiet history at most every two hours; preview enforces a
+two-hour minimum even for active listeners because its duplicate Spotify reads
+consume the same quota. Each response
+holds at most 50 plays; sustained listening faster than 50 plays between
+checks can leave gaps. For lower latency or more users, request Spotify
+extended quota rather than shortening the backoff after a 429.
+
 ## Free plan limits
 
 Everything runs on the Free plan. D1's cap of 100,000 rows written per day is

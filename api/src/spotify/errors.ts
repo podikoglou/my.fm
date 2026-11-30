@@ -14,7 +14,27 @@ export class SpotifyQuotaExceededError extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("SpotifyQuotaExceededError", {
   retryAfterSeconds: Schema.NullOr(Schema.Finite),
+  reason: Schema.NullOr(Schema.Literal("QUOTA_EXCEEDED")),
 }) {}
+
+const QuotaErrorBody = Schema.fromJsonString(
+  Schema.Struct({
+    error: Schema.Struct({ reason: Schema.optionalKey(Schema.Literal("QUOTA_EXCEEDED")) }),
+  }),
+);
+
+const decodeQuotaErrorBody = Schema.decodeUnknownOption(QuotaErrorBody);
+
+/** A quota bucket and a short-window rate limit both return 429; only the former includes this reason. */
+export async function spotifyQuotaReason(response: Response): Promise<"QUOTA_EXCEEDED" | null> {
+  try {
+    const body = decodeQuotaErrorBody(await response.text());
+
+    return Option.match(body, { onNone: () => null, onSome: ({ error }) => error.reason ?? null });
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Raised when a Spotify API call fails for a non-quota reason.
@@ -77,7 +97,7 @@ export function getSpotifyQuotaError(
   }
 
   if (error.message === SDK_QUOTA_ERROR_MESSAGE) {
-    return new SpotifyQuotaExceededError({ retryAfterSeconds: null });
+    return new SpotifyQuotaExceededError({ retryAfterSeconds: null, reason: null });
   }
 
   return null;

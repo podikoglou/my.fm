@@ -16,10 +16,15 @@ import { Scrobbles } from "../scrobbles/service.ts";
 import type { SpotifyQuotaExceededError } from "../spotify/errors.ts";
 import { SpotifyClient } from "../spotify/service.ts";
 import { INGESTION_EVENTS, logIngestionEvent, logIngestionFailure } from "./events.ts";
-import { ACTIVE_WINDOW_MS, computeQuotaBlock, shouldFetchUser, toPlayRecord } from "./schedule.ts";
+import {
+  ACTIVE_FETCH_INTERVAL_MS,
+  computeQuotaBlock,
+  shouldFetchUser,
+  toPlayRecord,
+} from "./schedule.ts";
 
 export interface IngestionApi {
-  readonly run: (now?: Date) => Effect.Effect<void>;
+  readonly run: (now?: Date, minIntervalMs?: number) => Effect.Effect<void>;
 }
 
 const RECENTLY_PLAYED_LIMIT = 50;
@@ -85,6 +90,7 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
       const ingestAccount = Effect.fn("Ingestion.ingestAccount")(function* (
         account: { readonly id: string; readonly userId: string },
         now: Date,
+        minIntervalMs: number,
       ): Effect.fn.Return<AccountOutcome, never, DatabaseRequirements> {
         type QueueResult =
           | {
@@ -126,7 +132,7 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
 
         const userState = queueData.data;
 
-        if (!shouldFetchUser(userState, now)) {
+        if (!shouldFetchUser(userState, now, minIntervalMs)) {
           return { kind: "ok", plays: 0, skipped: true };
         }
 
@@ -274,7 +280,7 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
             newestPlayDate = date;
           }
 
-          if (now.getTime() - date.getTime() < ACTIVE_WINDOW_MS) {
+          if (now.getTime() - date.getTime() < ACTIVE_FETCH_INTERVAL_MS) {
             hasRecentPlay = true;
           }
         }
@@ -325,7 +331,7 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
         return { kind: "ok", plays: plays.length, skipped: false };
       });
 
-      const run = Effect.fn("Ingestion.run")(function* (nowOverride?: Date) {
+      const run = Effect.fn("Ingestion.run")(function* (nowOverride?: Date, minIntervalMs = 0) {
         const nowMs = yield* Clock.currentTimeMillis;
         const now = nowOverride ?? new Date(nowMs);
 
@@ -381,7 +387,7 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
         let failures = 0;
 
         for (const account of uniqueAccounts) {
-          const outcome = yield* ingestAccount(account, now);
+          const outcome = yield* ingestAccount(account, now, minIntervalMs);
 
           if (outcome.kind === "spotify-quota") {
             yield* logIngestionFailure(INGESTION_EVENTS.quotaExhausted, outcome.error);
@@ -403,6 +409,7 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
               plays: totalPlays,
               failures,
               retryAfterSeconds: outcome.error.retryAfterSeconds,
+              reason: outcome.error.reason,
             });
 
             return;
@@ -447,8 +454,8 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
       });
 
       return Ingestion.of({
-        run: (nowOverride) =>
-          run(nowOverride).pipe(
+        run: (nowOverride, minIntervalMs) =>
+          run(nowOverride, minIntervalMs).pipe(
             Effect.provideService(SqlClient.SqlClient, sql),
             Effect.provideService(D1Client.D1Client, d1),
           ),

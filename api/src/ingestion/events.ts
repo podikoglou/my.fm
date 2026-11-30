@@ -7,7 +7,7 @@ import {
   describeError,
   type ErrorDescription,
 } from "../db/errors.ts";
-import { SpotifyClientError } from "../spotify/errors.ts";
+import { SpotifyClientError, type SpotifyQuotaExceededError } from "../spotify/errors.ts";
 
 /**
  * Stable event names for ingestion log entries.
@@ -45,6 +45,7 @@ export type IngestionEventFields =
       readonly plays: number;
       readonly failures: number;
       readonly retryAfterSeconds?: number | null;
+      readonly reason?: SpotifyQuotaExceededError["reason"];
     }
   | {
       readonly event: typeof INGESTION_EVENTS.runSkipped;

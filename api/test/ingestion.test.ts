@@ -211,7 +211,7 @@ describe("Ingestion.run", () => {
       "users",
       {
         lastRecentTracksFetchTime: cursor,
-        lastFetchedAt: new Date("2026-11-11T11:45:00.000Z"),
+        lastFetchedAt: new Date("2026-11-11T09:45:00.000Z"),
       },
       { id: "user-1" },
     );
@@ -464,7 +464,12 @@ describe("Ingestion.run", () => {
           getRecentlyPlayedTracks: () => {
             seen.push(accessToken);
 
-            return Effect.fail(new SpotifyQuotaExceededError({ retryAfterSeconds: 600 }));
+            return Effect.fail(
+              new SpotifyQuotaExceededError({
+                retryAfterSeconds: 600,
+                reason: "QUOTA_EXCEEDED",
+              }),
+            );
           },
         })),
       });
@@ -475,6 +480,9 @@ describe("Ingestion.run", () => {
 
       expect(heartbeat?.status).toBe("quota");
       expect(heartbeat?.blockedUntil).toEqual(new Date(now.getTime() + 600 * 1000));
+      expect(logs.named(INGESTION_EVENTS.runComplete)).toMatchObject([
+        { status: "quota", retryAfterSeconds: 600, reason: "QUOTA_EXCEEDED" },
+      ]);
     } finally {
       logs.restore();
     }
@@ -540,7 +548,9 @@ describe("Ingestion.run", () => {
       await runIngestionWith({
         spotifyLayer: makeMockSpotifyLayer(() => ({
           getRecentlyPlayedTracks: () =>
-            Effect.fail(new SpotifyQuotaExceededError({ retryAfterSeconds: 48 * 60 * 60 })),
+            Effect.fail(
+              new SpotifyQuotaExceededError({ retryAfterSeconds: 48 * 60 * 60, reason: null }),
+            ),
         })),
       });
 
@@ -658,7 +668,7 @@ describe("shouldFetchUser", () => {
     expect(
       shouldFetchUser(
         {
-          lastFetchedAt: new Date(now.getTime() - 5 * 60_000),
+          lastFetchedAt: new Date(now.getTime() - 119 * 60_000),
           lastActiveAt: null,
           lastRecentTracksFetchTime: new Date(now.getTime() - 60 * 60_000),
         },
@@ -671,7 +681,7 @@ describe("shouldFetchUser", () => {
     expect(
       shouldFetchUser(
         {
-          lastFetchedAt: new Date(now.getTime() - 10 * 60_000),
+          lastFetchedAt: new Date(now.getTime() - 120 * 60_000),
           lastActiveAt: null,
           lastRecentTracksFetchTime: new Date(now.getTime() - 60 * 60_000),
         },
@@ -684,7 +694,7 @@ describe("shouldFetchUser", () => {
     expect(
       shouldFetchUser(
         {
-          lastFetchedAt: new Date(now.getTime() - 2 * 60_000),
+          lastFetchedAt: new Date(now.getTime() - 59 * 60_000),
           lastActiveAt: new Date(now.getTime() - 5 * 60_000),
           lastRecentTracksFetchTime: new Date(now.getTime() - 5 * 60_000),
         },
@@ -697,7 +707,7 @@ describe("shouldFetchUser", () => {
     expect(
       shouldFetchUser(
         {
-          lastFetchedAt: new Date(now.getTime() - 3 * 60_000),
+          lastFetchedAt: new Date(now.getTime() - 60 * 60_000),
           lastActiveAt: new Date(now.getTime() - 5 * 60_000),
           lastRecentTracksFetchTime: new Date(now.getTime() - 5 * 60_000),
         },
@@ -706,12 +716,29 @@ describe("shouldFetchUser", () => {
     ).toBe(true);
   });
 
+  test("enforces a stage's minimum interval even for an active listener", () => {
+    const user = {
+      lastFetchedAt: new Date(now.getTime() - 60 * 60_000),
+      lastActiveAt: new Date(now.getTime() - 5 * 60_000),
+      lastRecentTracksFetchTime: new Date(now.getTime() - 5 * 60_000),
+    };
+
+    expect(shouldFetchUser(user, now, 2 * 60 * 60_000)).toBe(false);
+    expect(
+      shouldFetchUser(
+        { ...user, lastFetchedAt: new Date(now.getTime() - 2 * 60 * 60_000) },
+        now,
+        2 * 60 * 60_000,
+      ),
+    ).toBe(true);
+  });
+
   test("treats user as inactive once active window has expired", () => {
     expect(
       shouldFetchUser(
         {
-          lastFetchedAt: new Date(now.getTime() - 5 * 60_000),
-          lastActiveAt: new Date(now.getTime() - 15 * 60_000),
+          lastFetchedAt: new Date(now.getTime() - 60 * 60_000),
+          lastActiveAt: new Date(now.getTime() - 90 * 60_000),
           lastRecentTracksFetchTime: new Date(now.getTime() - 20 * 60_000),
         },
         now,
@@ -721,7 +748,7 @@ describe("shouldFetchUser", () => {
 });
 
 describe("dynamic fetch intervals in Ingestion.run", () => {
-  test("skips inactive user on subsequent tick within 10-minute window", async () => {
+  test("skips inactive user within the two-hour window", async () => {
     const db = env.DB;
     await seedUser(db);
 
@@ -732,7 +759,7 @@ describe("dynamic fetch intervals in Ingestion.run", () => {
       await runIngestionWith({ spotifyLayer: mockSpotifyFor(calls, () => []), at: now });
       await runIngestionWith({
         spotifyLayer: mockSpotifyFor(calls, () => []),
-        at: new Date(now.getTime() + 5 * 60_000),
+        at: new Date(now.getTime() + 60 * 60_000),
       });
 
       expect(calls).toHaveLength(1);
@@ -741,7 +768,7 @@ describe("dynamic fetch intervals in Ingestion.run", () => {
     }
   });
 
-  test("fetches inactive user after 10 minutes", async () => {
+  test("fetches inactive user after two hours", async () => {
     const db = env.DB;
     await seedUser(db);
 
@@ -752,7 +779,7 @@ describe("dynamic fetch intervals in Ingestion.run", () => {
       await runIngestionWith({ spotifyLayer: mockSpotifyFor(calls, () => []), at: now });
       await runIngestionWith({
         spotifyLayer: mockSpotifyFor(calls, () => []),
-        at: new Date(now.getTime() + 10 * 60_000),
+        at: new Date(now.getTime() + 120 * 60_000),
       });
 
       expect(calls).toHaveLength(2);
@@ -761,7 +788,7 @@ describe("dynamic fetch intervals in Ingestion.run", () => {
     }
   });
 
-  test("promotes user to active when recent plays are found and fetches them 3 minutes later", async () => {
+  test("promotes a recent listener and fetches again after an hour", async () => {
     const db = env.DB;
     await seedUser(db);
 
@@ -776,7 +803,7 @@ describe("dynamic fetch intervals in Ingestion.run", () => {
 
       await runIngestionWith({
         spotifyLayer: mockSpotifyFor(calls, () => []),
-        at: new Date(now.getTime() + 3 * 60_000),
+        at: new Date(now.getTime() + 60 * 60_000),
       });
 
       expect(calls).toHaveLength(2);

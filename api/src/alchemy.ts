@@ -54,6 +54,7 @@ export default class Worker extends Cloudflare.Workers.Worker<Worker>()(
   "Worker",
   Effect.gen(function* () {
     const domain = yield* StageDomain;
+    const stage = yield* Alchemy.Stage;
 
     return {
       main: import.meta.url,
@@ -68,6 +69,7 @@ export default class Worker extends Cloudflare.Workers.Worker<Worker>()(
         BETTER_AUTH_SECRET: BetterAuthSecret,
         SPOTIFY_CLIENT_ID: Config.String("SPOTIFY_CLIENT_ID"),
         SPOTIFY_CLIENT_SECRET: Config.Redacted("SPOTIFY_CLIENT_SECRET"),
+        INGESTION_MIN_INTERVAL_MS: stage === "preview" ? String(2 * 60 * 60_000) : "0",
         ...Option.match(domain, {
           onNone: () => ({}),
           onSome: (hostname) => ({ BETTER_AUTH_URL: `https://${hostname}` }),
@@ -120,8 +122,9 @@ export default class Worker extends Cloudflare.Workers.Worker<Worker>()(
       );
     });
 
-    yield* Cloudflare.Workers.cron("* * * * *", (controller) =>
+    yield* Cloudflare.Workers.cron("*/15 * * * *", (controller) =>
       Effect.gen(function* () {
+        const minIntervalMs = yield* Config.Number("INGESTION_MIN_INTERVAL_MS").pipe(Effect.orDie);
         const infraLayer = yield* makeInfraLayer;
 
         const cronLayer = Layer.mergeAll(IngestionLive, Imports.layer).pipe(
@@ -132,7 +135,7 @@ export default class Worker extends Cloudflare.Workers.Worker<Worker>()(
           const ingestion = yield* Ingestion;
           const imports = yield* Imports;
 
-          yield* ingestion.run(new Date(controller.scheduledTime));
+          yield* ingestion.run(new Date(controller.scheduledTime), minIntervalMs);
           yield* imports.runTick();
         }).pipe(Effect.provide(cronLayer));
       }),
