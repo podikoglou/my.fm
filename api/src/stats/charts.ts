@@ -11,15 +11,25 @@ export const chartKinds = ["artists", "albums", "tracks"] as const;
 
 export const loadChart = Effect.fn("stats.loadChart")(function* (
   userId: User["id"],
-  { period = "all", timeZone, since, until }: ChartRange,
+  { period = "all", timeZone, since, until, q }: ChartRange & { readonly q?: string },
   kinds: readonly [TopKind, ...TopKind[]],
   limit: number,
 ) {
   if (since !== undefined || until !== undefined) {
-    return yield* findTopEntities(userId, { since, until, kinds, limit });
+    return yield* findTopEntities(userId, { since, until, kinds, limit, q });
   }
 
   const now = new Date(yield* Clock.currentTimeMillis);
+
+  if (q !== undefined) {
+    return yield* findTopEntities(userId, {
+      ...chartWindow(period, now, timeZone),
+      kinds,
+      limit,
+      q,
+    });
+  }
+
   const nowSeconds = Math.floor(now.getTime() / 1000);
 
   const zone =
@@ -28,7 +38,12 @@ export const loadChart = Effect.fn("stats.loadChart")(function* (
       : "";
 
   const key = { userId, period, timeZone: zone };
-  const cached = yield* readSnapshot(key, nowSeconds);
+
+  const cached = yield* readSnapshot(key, nowSeconds).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("Could not read chart snapshot", error._tag).pipe(Effect.as(Option.none())),
+    ),
+  );
 
   if (Option.isSome(cached)) return cached.value;
 

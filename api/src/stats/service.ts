@@ -24,7 +24,11 @@ export type StatsRangeInput = ScrobbleRange & { readonly username?: string };
 
 type ChartInput = ChartRange & { readonly username?: string };
 
-export type TopInput = ChartInput & { readonly kind: TopKind; readonly limit: number };
+export type TopInput = ChartInput & {
+  readonly kind: TopKind;
+  readonly limit: number;
+  readonly q?: string;
+};
 
 export type TimelineInput = StatsRangeInput & {
   readonly bucket: CalendarUnit;

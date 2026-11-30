@@ -208,6 +208,53 @@ describe("profile stats", () => {
     });
   });
 
+  test("finds a lower-ranked imported track by name and preserves its share of all plays", async () => {
+    await seed();
+
+    const response = await get("getTop?username=alex&kind=tracks&q=loOSE&limit=1");
+    expect(await response.json()).toMatchObject({
+      totalScrobbles: 6,
+      distinct: 1,
+      items: [
+        { name: "Loose Song", plays: 1, share: 0.1667, lastPlayedAt: "2026-04-04T10:00:00.000Z" },
+      ],
+    });
+  });
+
+  test("finds a track below the cached top 50 within the requested week", async () => {
+    await seed();
+    vi.setSystemTime(new Date("2026-04-04T12:00:00Z"));
+    await insertRows(
+      env.DB,
+      "scrobbles",
+      Array.from({ length: 50 }, (_, i) => ({
+        id: `recent-${i}`,
+        userId,
+        trackName: `Recent track ${i}`,
+        scrobbleDate: new Date(Date.parse("2026-04-04T11:00:00Z") + i * 1000),
+      })),
+    );
+    const week = "getTop?username=alex&kind=tracks&period=week";
+    const unfiltered = await get(week);
+    expect(await unfiltered.json()).toMatchObject({ distinct: 52 });
+
+    const filtered = await get(`${week}&q=Loose`);
+    expect(await filtered.json()).toMatchObject({
+      totalScrobbles: 53,
+      distinct: 1,
+      items: [{ name: "Loose Song", plays: 1 }],
+    });
+  });
+
+  test("returns live stats when the snapshot table is unavailable", async () => {
+    await seed();
+    await env.DB.exec("DROP TABLE chart_snapshots");
+
+    const response = await get("getSummary?username=alex");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ totalScrobbles: 6 });
+  });
+
   test("counts plays in the range when none of them has an album", async () => {
     await seed();
 

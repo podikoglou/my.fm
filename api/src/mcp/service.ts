@@ -8,7 +8,7 @@ import {
   DEFAULT_SAMPLE_SIZE,
   DEFAULT_TOP_LIMIT,
   chartPeriodFields,
-  validChartRange,
+  type ChartRange,
   StatsInputSchemas,
   TimelineBucketSchema,
   TopKindSchema,
@@ -19,6 +19,7 @@ import { Scrobbles } from "../scrobbles/service.ts";
 import { Stats } from "../stats/service.ts";
 import { Users } from "../users/service.ts";
 
+import { calendarCursor, CalendarRangeFields, exclusiveRange, resolveToolRange } from "./range.ts";
 import { presentRecentPlay, RecentExtras } from "./recent.ts";
 
 const TOOL_ANNOTATIONS = {
@@ -75,7 +76,8 @@ const GetRecentScrobblesInputSchema = Schema.Struct({
       description: "Number of plays to return (1–200, default 50).",
     })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed(DEFAULT_RECENT_LIMIT))),
-});
+  ...CalendarRangeFields,
+}).check(exclusiveRange);
 
 const GetScrobbleMonthsInputSchema = Schema.Struct({
   username: ListenerUsername,
@@ -88,37 +90,57 @@ const GetPublicFeedInputSchema = Schema.Struct({
 });
 
 const StatsRangeFields = {
+  ...CalendarRangeFields,
   since: Schema.optional(StatsInputSchemas.unixSeconds),
   until: Schema.optional(StatsInputSchemas.unixSeconds),
 };
 
+const validToolChartRange = Schema.makeFilter<ChartRange & { range?: string }>(
+  ({ period, range, since, until, timeZone }) => {
+    if (range !== undefined && period !== undefined) return "Use range or period, not both";
+
+    if (
+      (range !== undefined || period !== undefined) &&
+      (since !== undefined || until !== undefined)
+    ) {
+      return "Use a named range or explicit since/until, not both";
+    }
+
+    if (timeZone !== undefined && range === undefined && period !== "today") {
+      return "timeZone requires a calendar range or period=today";
+    }
+
+    return true;
+  },
+);
+
 const GetSummaryInputSchema = Schema.Struct({
   username: ListenerUsername,
   ...StatsRangeFields,
-  ...chartPeriodFields,
-}).check(validChartRange);
+  period: chartPeriodFields.period,
+}).check(validToolChartRange);
 
 const GetTopInputSchema = Schema.Struct({
+  q: Schema.optionalKey(StatsInputSchemas.nameQuery),
   username: ListenerUsername,
   kind: TopKindSchema,
   limit: Schema.optional(StatsInputSchemas.topLimit),
   ...StatsRangeFields,
-  ...chartPeriodFields,
-}).check(validChartRange);
+  period: chartPeriodFields.period,
+}).check(validToolChartRange);
 
 const GetTimelineInputSchema = Schema.Struct({
   username: ListenerUsername,
   bucket: TimelineBucketSchema,
-  timeZone: Schema.optional(TimeZoneSchema),
   ...StatsRangeFields,
-});
+}).check(exclusiveRange);
 
 const GetSampleInputSchema = Schema.Struct({
   username: ListenerUsername,
   size: Schema.optional(StatsInputSchemas.sampleSize),
   seed: Schema.optional(StatsInputSchemas.sampleSeed),
   ...StatsRangeFields,
-});
+}).check(exclusiveRange);
 
 const RANGE_HINT =
   "Optional since/until are Unix seconds bounding the scrobbles considered (until is exclusive).";
@@ -175,7 +197,7 @@ const MCP_TOOLS: ReadonlyArray<Tool> = [
   },
   {
     name: "get_top",
-    description: `Ranked artists, albums, or tracks with play count, share of all scrobbles, and first/last seen in the range. An artist is the lead credited artist. limit defaults to 10. ${CHART_HINT}`,
+    description: `Ranked artists, albums, or tracks with play count, share of all scrobbles, and first/last seen in the range. Use q to find entities whose name contains the given text before limiting the results. distinct counts matching entities. An artist is the lead credited artist. limit defaults to 10. ${CHART_HINT}`,
     annotations: TOOL_ANNOTATIONS,
     inputSchema: toToolInputSchema(GetTopInputSchema),
   },
@@ -327,7 +349,10 @@ export class McpService extends Context.Service<McpService, McpServiceApi>()(
             }
 
             case "get_recent_scrobbles": {
-              const decoded = yield* decodeGetRecentScrobblesInput(rawArgs).pipe(Effect.result);
+              const decoded = yield* decodeGetRecentScrobblesInput(rawArgs).pipe(
+                Effect.flatMap(resolveToolRange),
+                Effect.result,
+              );
 
               if (Result.isFailure(decoded)) {
                 return toolError(String(decoded.failure));
@@ -349,7 +374,7 @@ export class McpService extends Context.Service<McpService, McpServiceApi>()(
                     Effect.map(({ items, nextCursor }) =>
                       toolData({
                         items: items.map((item) => presentRecentPlay(item, input.include)),
-                        nextCursor,
+                        nextCursor: calendarCursor(input.calendar, nextCursor),
                       }),
                     ),
                     Effect.catchTags({
@@ -426,7 +451,10 @@ export class McpService extends Context.Service<McpService, McpServiceApi>()(
             }
 
             case "get_summary": {
-              const decoded = yield* decodeGetSummaryInput(rawArgs).pipe(Effect.result);
+              const decoded = yield* decodeGetSummaryInput(rawArgs).pipe(
+                Effect.flatMap(resolveToolRange),
+                Effect.result,
+              );
 
               if (Result.isFailure(decoded)) {
                 return toolError(String(decoded.failure));
@@ -440,7 +468,10 @@ export class McpService extends Context.Service<McpService, McpServiceApi>()(
             }
 
             case "get_top": {
-              const decoded = yield* decodeGetTopInput(rawArgs).pipe(Effect.result);
+              const decoded = yield* decodeGetTopInput(rawArgs).pipe(
+                Effect.flatMap(resolveToolRange),
+                Effect.result,
+              );
 
               if (Result.isFailure(decoded)) {
                 return toolError(String(decoded.failure));
@@ -456,7 +487,10 @@ export class McpService extends Context.Service<McpService, McpServiceApi>()(
             }
 
             case "get_timeline": {
-              const decoded = yield* decodeGetTimelineInput(rawArgs).pipe(Effect.result);
+              const decoded = yield* decodeGetTimelineInput(rawArgs).pipe(
+                Effect.flatMap(resolveToolRange),
+                Effect.result,
+              );
 
               if (Result.isFailure(decoded)) {
                 return toolError(String(decoded.failure));
@@ -476,7 +510,10 @@ export class McpService extends Context.Service<McpService, McpServiceApi>()(
             }
 
             case "get_sample": {
-              const decoded = yield* decodeGetSampleInput(rawArgs).pipe(Effect.result);
+              const decoded = yield* decodeGetSampleInput(rawArgs).pipe(
+                Effect.flatMap(resolveToolRange),
+                Effect.result,
+              );
 
               if (Result.isFailure(decoded)) {
                 return toolError(String(decoded.failure));
