@@ -3,14 +3,8 @@ import { Context, Effect, Layer, Schema } from "effect";
 import { nanoid } from "nanoid";
 import { SqlClient } from "effect/sql";
 
+import { SPOTIFY_SCOPES } from "../spotify/scopes.ts";
 import { effectSqlAdapter } from "./adapter.ts";
-
-export const SPOTIFY_SCOPES = [
-  "user-read-private",
-  "user-read-email",
-  "user-read-recently-played",
-  "user-read-currently-playing",
-] as const;
 
 export interface AuthConfigValue {
   readonly betterAuthSecret: string;

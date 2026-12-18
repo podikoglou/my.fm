@@ -3,8 +3,7 @@ import { KeyRound } from "lucide-react";
 import type { Notification } from "~/lib/notifications";
 
 import { Alert, AlertDescription, AlertTitle } from "~/components/ui/alert";
-import { authClient } from "~/lib/auth";
-import { signInWithSpotify } from "~/lib/auth-guard";
+import { signInWithSpotify, signOut } from "~/lib/auth-guard";
 import { markNotificationAcknowledged } from "~/lib/notifications";
 import { queryClient } from "~/lib/query";
 
@@ -29,7 +28,7 @@ export const spotifyReauthNotificationKind: NotificationKind = {
   Content: SpotifyReauthNotificationContent,
   async acknowledge({ id }) {
     await markNotificationAcknowledged(id);
-    await authClient.signOut();
+    await signOut();
     queryClient.clear();
     await signInWithSpotify(window.location.pathname);
   },

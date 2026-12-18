@@ -35,6 +35,21 @@ export const findUnacknowledgedNotifications = Effect.fn("notifications.findUnac
   },
 );
 
+export const hasUnacknowledgedNotificationOfType = Effect.fn(
+  "notifications.hasUnacknowledgedOfType",
+)(function* (userId: User["id"], type: Notification["type"]) {
+  const sql = yield* SqlClient.SqlClient;
+
+  const find = SqlSchema.findAll({
+    Request: Schema.Struct({ userId: Schema.String, type: Schema.String }),
+    Result: Schema.Struct({ id: Schema.String }),
+    execute: ({ userId, type }) =>
+      sql`SELECT id FROM notifications WHERE userId = ${userId} AND type = ${type} AND acknowledgedAt IS NULL LIMIT 1`,
+  });
+
+  return (yield* asDbError(find({ userId, type }))).length > 0;
+});
+
 export const insertNotification = Effect.fn("notifications.insert")(function* (
   userId: User["id"],
   draft: NotificationDraft,
