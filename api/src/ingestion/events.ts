@@ -45,6 +45,7 @@ export type IngestionEventFields =
       readonly plays: number;
       readonly failures: number;
       readonly retryAfterSeconds?: number | null;
+      readonly quotaPenalty?: number;
     }
   | {
       readonly event: typeof INGESTION_EVENTS.runSkipped;

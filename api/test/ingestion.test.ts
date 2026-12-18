@@ -7,7 +7,12 @@ import { AuthConfig, AuthService } from "../src/auth/service.ts";
 import { findIngestionRun, recordIngestionRun } from "../src/db/queries/ingestionRuns.ts";
 import { DbLive } from "../src/db/service.ts";
 import { INGESTION_EVENTS } from "../src/ingestion/events.ts";
-import { shouldFetchUser } from "../src/ingestion/schedule.ts";
+import {
+  decayedQuotaPenalty,
+  isSpotifyAttemptDue,
+  quotaPenaltyAfter429,
+  shouldFetchUser,
+} from "../src/ingestion/schedule.ts";
 import { Ingestion } from "../src/ingestion/service.ts";
 import { Scrobbles } from "../src/scrobbles/service.ts";
 import { SpotifyClientError, SpotifyQuotaExceededError } from "../src/spotify/errors.ts";
@@ -211,7 +216,7 @@ describe("Ingestion.run", () => {
       "users",
       {
         lastRecentTracksFetchTime: cursor,
-        lastFetchedAt: new Date("2026-11-11T11:45:00.000Z"),
+        lastFetchedAt: new Date("2026-11-11T11:30:00.000Z"),
       },
       { id: "user-1" },
     );
@@ -302,13 +307,15 @@ describe("Ingestion.run", () => {
 
       expect(calls).toHaveLength(0);
 
-      const [user] = await queryRows<{ lastRecentTracksFetchTime: number | null }>(
-        db,
-        "SELECT lastRecentTracksFetchTime FROM users WHERE id = ?",
-        ["user-1"],
-      );
+      const [user] = await queryRows<{
+        lastRecentTracksFetchTime: number | null;
+        lastFetchFailedAt: number | null;
+      }>(db, "SELECT lastRecentTracksFetchTime, lastFetchFailedAt FROM users WHERE id = ?", [
+        "user-1",
+      ]);
 
       expect(user?.lastRecentTracksFetchTime).toBeNull();
+      expect(user?.lastFetchFailedAt).toBe(now.getTime());
     } finally {
       logs.restore();
     }
@@ -335,36 +342,38 @@ describe("Ingestion.run", () => {
     }
   });
 
-  test("continues with other accounts when one fetch fails", async () => {
+  test("backs off a failed fetch and continues with other accounts on the next tick", async () => {
     const db = env.DB;
     await seedUser(db, { userId: "user-1", accessToken: "token-1" });
     await seedUser(db, { userId: "user-2", accessToken: "token-2" });
 
     const logs = captureLogs();
 
-    try {
-      await runIngestionWith({
-        spotifyLayer: makeMockSpotifyLayer((accessToken) => ({
-          getRecentlyPlayedTracks: () => {
-            if (accessToken === "token-1") {
-              return Effect.fail(
-                new SpotifyClientError({
-                  status: null,
-                  reason: null,
-                  requestId: null,
-                  cause: new Error("Spotify down"),
-                }),
-              );
-            }
+    const spotifyLayer = makeMockSpotifyLayer((accessToken) => ({
+      getRecentlyPlayedTracks: () => {
+        if (accessToken === "token-1") {
+          return Effect.fail(
+            new SpotifyClientError({
+              status: null,
+              reason: null,
+              requestId: null,
+              cause: new Error("Spotify down"),
+            }),
+          );
+        }
 
-            return Effect.succeed({ items: [makePlay("2026-11-11T11:55:00.000Z")] });
-          },
-        })),
-      });
+        return Effect.succeed({ items: [makePlay("2026-11-11T11:55:00.000Z")] });
+      },
+    }));
+
+    try {
+      await runIngestionWith({ spotifyLayer });
+      await runIngestionWith({ spotifyLayer, at: new Date(now.getTime() + 60_000) });
 
       expect(await selectRows(db, "scrobbles")).toHaveLength(1);
       expect(logs.named(INGESTION_EVENTS.runComplete)).toEqual([
-        expect.objectContaining({ status: "partial", failures: 1, fetched: 1, plays: 1 }),
+        expect.objectContaining({ status: "partial", failures: 1, fetched: 0, plays: 0 }),
+        expect.objectContaining({ status: "ok", failures: 0, fetched: 1, plays: 1 }),
       ]);
     } finally {
       logs.restore();
@@ -417,34 +426,36 @@ describe("Ingestion.run", () => {
     }
   });
 
-  test("continues with other accounts when a play timestamp is malformed", async () => {
+  test("backs off a malformed play and continues with other accounts on the next tick", async () => {
     const db = env.DB;
     await seedUser(db, { userId: "user-1", accessToken: "token-1" });
     await seedUser(db, { userId: "user-2", accessToken: "token-2" });
 
     const logs = captureLogs();
 
-    try {
-      await runIngestionWith({
-        spotifyLayer: makeMockSpotifyLayer((accessToken) => ({
-          getRecentlyPlayedTracks: () => {
-            if (accessToken === "token-1") {
-              return Effect.succeed({ items: [makePlay("not-a-valid-date")] });
-            }
+    const spotifyLayer = makeMockSpotifyLayer((accessToken) => ({
+      getRecentlyPlayedTracks: () => {
+        if (accessToken === "token-1") {
+          return Effect.succeed({ items: [makePlay("not-a-valid-date")] });
+        }
 
-            return Effect.succeed({ items: [makePlay("2026-11-11T11:55:00.000Z")] });
-          },
-        })),
-      });
+        return Effect.succeed({ items: [makePlay("2026-11-11T11:55:00.000Z")] });
+      },
+    }));
+
+    try {
+      await runIngestionWith({ spotifyLayer });
+      await runIngestionWith({ spotifyLayer, at: new Date(now.getTime() + 60_000) });
 
       expect(await selectRows(db, "scrobbles")).toHaveLength(1);
       expect(logs.named(INGESTION_EVENTS.runComplete)).toEqual([
-        expect.objectContaining({ status: "partial", failures: 1, fetched: 1, plays: 1 }),
+        expect.objectContaining({ status: "partial", failures: 1, fetched: 0, plays: 0 }),
+        expect.objectContaining({ status: "ok", failures: 0, fetched: 1, plays: 1 }),
       ]);
 
       const heartbeat = await getIngestionRun(db);
 
-      expect(heartbeat?.status).toBe("partial");
+      expect(heartbeat?.status).toBe("ok");
     } finally {
       logs.restore();
     }
@@ -475,6 +486,9 @@ describe("Ingestion.run", () => {
 
       expect(heartbeat?.status).toBe("quota");
       expect(heartbeat?.blockedUntil).toEqual(new Date(now.getTime() + 600 * 1000));
+      expect(heartbeat?.quotaPenalty).toBe(2);
+      expect(heartbeat?.quotaPenaltyUpdatedAt).toEqual(now);
+      expect(heartbeat?.lastSpotifyAttemptAt).toEqual(now);
     } finally {
       logs.restore();
     }
@@ -530,6 +544,45 @@ describe("Ingestion.run", () => {
     }
   });
 
+  test("paces Spotify attempts after a quota block", async () => {
+    const db = env.DB;
+    await seedUser(db);
+
+    await saveIngestionRun(db, {
+      at: now,
+      status: "quota",
+      blockedUntil: now,
+      quotaPenalty: 2,
+      quotaPenaltyUpdatedAt: now,
+      lastSpotifyAttemptAt: now,
+    });
+
+    const calls: FetchCall[] = [];
+    const logs = captureLogs();
+
+    try {
+      await runIngestionWith({
+        spotifyLayer: mockSpotifyFor(calls, () => []),
+        at: new Date(now.getTime() + 2 * 60_000),
+      });
+
+      expect(calls).toHaveLength(0);
+
+      await runIngestionWith({
+        spotifyLayer: mockSpotifyFor(calls, () => []),
+        at: new Date(now.getTime() + 3 * 60_000),
+      });
+
+      expect(calls).toHaveLength(1);
+
+      const heartbeat = await getIngestionRun(db);
+
+      expect(heartbeat?.lastSpotifyAttemptAt).toEqual(new Date(now.getTime() + 3 * 60_000));
+    } finally {
+      logs.restore();
+    }
+  });
+
   test("clamps a long block to one day", async () => {
     const db = env.DB;
     await seedUser(db);
@@ -547,6 +600,28 @@ describe("Ingestion.run", () => {
       const heartbeat = await getIngestionRun(db);
 
       expect(heartbeat?.blockedUntil).toEqual(new Date(now.getTime() + 24 * 60 * 60 * 1000));
+    } finally {
+      logs.restore();
+    }
+  });
+
+  test("fetches at most one Spotify account in a tick", async () => {
+    const db = env.DB;
+    await seedUser(db, { userId: "user-1", accessToken: "token-1" });
+    await seedUser(db, { userId: "user-2", accessToken: "token-2" });
+
+    const calls: FetchCall[] = [];
+    const logs = captureLogs();
+
+    try {
+      await runIngestionWith({
+        spotifyLayer: mockSpotifyFor(calls, () => [makePlay("2026-11-11T11:55:00.000Z")]),
+      });
+
+      expect(calls).toHaveLength(1);
+      expect(logs.named(INGESTION_EVENTS.runComplete)).toEqual([
+        expect.objectContaining({ fetched: 1, failures: 0 }),
+      ]);
     } finally {
       logs.restore();
     }
@@ -671,7 +746,7 @@ describe("shouldFetchUser", () => {
     expect(
       shouldFetchUser(
         {
-          lastFetchedAt: new Date(now.getTime() - 10 * 60_000),
+          lastFetchedAt: new Date(now.getTime() - 30 * 60_000),
           lastActiveAt: null,
           lastRecentTracksFetchTime: new Date(now.getTime() - 60 * 60_000),
         },
@@ -697,7 +772,7 @@ describe("shouldFetchUser", () => {
     expect(
       shouldFetchUser(
         {
-          lastFetchedAt: new Date(now.getTime() - 3 * 60_000),
+          lastFetchedAt: new Date(now.getTime() - 5 * 60_000),
           lastActiveAt: new Date(now.getTime() - 5 * 60_000),
           lastRecentTracksFetchTime: new Date(now.getTime() - 5 * 60_000),
         },
@@ -717,6 +792,63 @@ describe("shouldFetchUser", () => {
         now,
       ),
     ).toBe(false);
+  });
+
+  test("stretches cadences while the quota penalty is active", () => {
+    const inactive = {
+      lastFetchedAt: new Date(now.getTime() - 30 * 60_000),
+      lastActiveAt: null,
+      lastRecentTracksFetchTime: new Date(now.getTime() - 60 * 60_000),
+    };
+
+    const active = {
+      lastFetchedAt: new Date(now.getTime() - 5 * 60_000),
+      lastActiveAt: new Date(now.getTime() - 5 * 60_000),
+      lastRecentTracksFetchTime: new Date(now.getTime() - 5 * 60_000),
+    };
+
+    expect(shouldFetchUser(inactive, now, 0)).toBe(true);
+    expect(shouldFetchUser(inactive, now, 1)).toBe(false);
+    expect(shouldFetchUser(active, now, 0)).toBe(true);
+    expect(shouldFetchUser(active, now, 1)).toBe(false);
+  });
+
+  test("backs off an account after a Spotify-attempted failure", () => {
+    const failed = {
+      lastFetchedAt: null,
+      lastActiveAt: null,
+      lastFetchFailedAt: new Date(now.getTime() - 5 * 60_000),
+    };
+
+    expect(shouldFetchUser(failed, now)).toBe(false);
+    expect(
+      shouldFetchUser({ ...failed, lastFetchFailedAt: new Date(now.getTime() - 15 * 60_000) }, now),
+    ).toBe(true);
+  });
+});
+
+describe("quota penalty", () => {
+  test("rises faster after long quota blocks and clamps at the maximum", () => {
+    expect(quotaPenaltyAfter429(0, 5)).toBe(1);
+    expect(quotaPenaltyAfter429(0, null)).toBe(2);
+    expect(quotaPenaltyAfter429(0, 600)).toBe(2);
+    expect(quotaPenaltyAfter429(3, 600)).toBe(4);
+  });
+
+  test("paces attempts wider apart as the penalty rises", () => {
+    const lastAttempt = now;
+
+    expect(isSpotifyAttemptDue(lastAttempt, new Date(now.getTime() + 60_000), 0)).toBe(true);
+    expect(isSpotifyAttemptDue(lastAttempt, new Date(now.getTime() + 60_000), 1)).toBe(false);
+    expect(isSpotifyAttemptDue(lastAttempt, new Date(now.getTime() + 2 * 60_000), 1)).toBe(true);
+    expect(isSpotifyAttemptDue(lastAttempt, new Date(now.getTime() + 3 * 60_000), 2)).toBe(true);
+    expect(isSpotifyAttemptDue(null, now, 4)).toBe(true);
+  });
+
+  test("decays one level per recovery window", () => {
+    expect(decayedQuotaPenalty(2, new Date(now.getTime() - 6 * 60 * 60_000), now)).toBe(1);
+    expect(decayedQuotaPenalty(2, new Date(now.getTime() - 12 * 60 * 60_000), now)).toBe(0);
+    expect(decayedQuotaPenalty(2, null, now)).toBe(2);
   });
 });
 
@@ -741,7 +873,7 @@ describe("dynamic fetch intervals in Ingestion.run", () => {
     }
   });
 
-  test("fetches inactive user after 10 minutes", async () => {
+  test("fetches inactive user after 30 minutes", async () => {
     const db = env.DB;
     await seedUser(db);
 
@@ -752,7 +884,7 @@ describe("dynamic fetch intervals in Ingestion.run", () => {
       await runIngestionWith({ spotifyLayer: mockSpotifyFor(calls, () => []), at: now });
       await runIngestionWith({
         spotifyLayer: mockSpotifyFor(calls, () => []),
-        at: new Date(now.getTime() + 10 * 60_000),
+        at: new Date(now.getTime() + 30 * 60_000),
       });
 
       expect(calls).toHaveLength(2);
@@ -761,7 +893,7 @@ describe("dynamic fetch intervals in Ingestion.run", () => {
     }
   });
 
-  test("promotes user to active when recent plays are found and fetches them 3 minutes later", async () => {
+  test("promotes user to active when recent plays are found and fetches them 5 minutes later", async () => {
     const db = env.DB;
     await seedUser(db);
 
@@ -776,7 +908,7 @@ describe("dynamic fetch intervals in Ingestion.run", () => {
 
       await runIngestionWith({
         spotifyLayer: mockSpotifyFor(calls, () => []),
-        at: new Date(now.getTime() + 3 * 60_000),
+        at: new Date(now.getTime() + 5 * 60_000),
       });
 
       expect(calls).toHaveLength(2);

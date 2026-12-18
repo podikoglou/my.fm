@@ -14,6 +14,7 @@ export const UserRow = Schema.Struct({
   lastRecentTracksFetchTime: Schema.NullOr(DateFromEpochSeconds),
   lastFetchedAt: Schema.NullOr(DateFromEpochMillis),
   lastActiveAt: Schema.NullOr(DateFromEpochMillis),
+  lastFetchFailedAt: Schema.NullOr(DateFromEpochMillis),
   onboarded: Schema.NullOr(BooleanFromInt),
   isPrivate: BooleanFromInt,
 });
@@ -32,6 +33,9 @@ export const IngestionRunRow = Schema.Struct({
   lastRunAt: DateFromEpochMillis,
   status: Schema.String,
   blockedUntil: Schema.NullOr(DateFromEpochMillis),
+  quotaPenalty: Schema.Int,
+  quotaPenaltyUpdatedAt: Schema.NullOr(DateFromEpochMillis),
+  lastSpotifyAttemptAt: Schema.NullOr(DateFromEpochMillis),
 });
 
 export type IngestionRun = typeof IngestionRunRow.Type;

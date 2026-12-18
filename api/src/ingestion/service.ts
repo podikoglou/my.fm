@@ -6,7 +6,7 @@ import type { DatabaseRequirements } from "../db/service.ts";
 import { findIngestionRun, recordIngestionRun } from "../db/queries/ingestionRuns.ts";
 import {
   findSpotifyAccounts,
-  findUserQueueDataById,
+  markUserFetchFailed,
   updateUserFetchState,
   type UserFetchStateUpdate,
 } from "../db/queries/users.ts";
@@ -16,7 +16,17 @@ import { Scrobbles } from "../scrobbles/service.ts";
 import type { SpotifyQuotaExceededError } from "../spotify/errors.ts";
 import { SpotifyClient } from "../spotify/service.ts";
 import { INGESTION_EVENTS, logIngestionEvent, logIngestionFailure } from "./events.ts";
-import { ACTIVE_WINDOW_MS, computeQuotaBlock, shouldFetchUser, toPlayRecord } from "./schedule.ts";
+import {
+  ACTIVE_WINDOW_MS,
+  MAX_SPOTIFY_FETCHES_PER_TICK,
+  computeQuotaBlock,
+  decayedQuotaPenalty,
+  isSpotifyAttemptDue,
+  isUserActive,
+  quotaPenaltyAfter429,
+  scheduleUrgency,
+  toPlayRecord,
+} from "./schedule.ts";
 
 export interface IngestionApi {
   readonly run: (now?: Date) => Effect.Effect<void>;
@@ -25,10 +35,12 @@ export interface IngestionApi {
 const RECENTLY_PLAYED_LIMIT = 50;
 
 type AccountOutcome =
-  | { readonly kind: "ok"; readonly plays: number; readonly skipped: boolean }
-  | { readonly kind: "failed" }
+  | { readonly kind: "ok"; readonly plays: number }
+  | { readonly kind: "failed"; readonly spotifyAttempted: boolean }
   | { readonly kind: "spotify-quota"; readonly error: SpotifyQuotaExceededError }
   | { readonly kind: "d1-quota"; readonly error: D1QuotaExceededError };
+
+type SpotifyAccount = Effect.Success<ReturnType<typeof findSpotifyAccounts>>[number];
 
 function logD1Quota(error: D1QuotaExceededError): Effect.Effect<void> {
   const event =
@@ -75,6 +87,9 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
         readonly at: Date;
         readonly status: "ok" | "partial" | "quota";
         readonly blockedUntil?: Date | null;
+        readonly quotaPenalty: number;
+        readonly quotaPenaltyUpdatedAt: Date | null;
+        readonly lastSpotifyAttemptAt: Date | null;
       }) {
         yield* recordIngestionRun(values).pipe(
           Effect.catchTag("D1QuotaExceededError", (error) => logD1Quota(error)),
@@ -82,53 +97,23 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
         );
       });
 
-      const ingestAccount = Effect.fn("Ingestion.ingestAccount")(function* (
-        account: { readonly id: string; readonly userId: string },
-        now: Date,
-      ): Effect.fn.Return<AccountOutcome, never, DatabaseRequirements> {
-        type QueueResult =
-          | {
-              readonly ok: true;
-              readonly data: Effect.Success<ReturnType<typeof findUserQueueDataById>>;
-            }
-          | { readonly ok: false; readonly kind: "d1-quota"; readonly error: D1QuotaExceededError }
-          | { readonly ok: false; readonly kind: "error"; readonly error: D1QueryError };
-
-        const queueData: QueueResult = yield* findUserQueueDataById(account.userId).pipe(
-          Effect.map((data): QueueResult => ({ ok: true, data })),
-          Effect.catchTag("D1QuotaExceededError", (error) =>
-            Effect.succeed<QueueResult>({ ok: false, kind: "d1-quota", error }),
-          ),
+      const markFetchFailedSafe = Effect.fn("Ingestion.markFetchFailedSafe")(function* (
+        userId: string,
+        at: Date,
+      ) {
+        yield* markUserFetchFailed(userId, at).pipe(
+          Effect.catchTag("D1QuotaExceededError", (error) => logD1Quota(error)),
           Effect.catchTag("D1QueryError", (error) =>
-            Effect.succeed<QueueResult>({ ok: false, kind: "error", error }),
+            logIngestionFailure(INGESTION_EVENTS.accountFailed, userId, error),
           ),
         );
+      });
 
-        if (!queueData.ok) {
-          if (queueData.kind === "d1-quota") {
-            return { kind: "d1-quota", error: queueData.error };
-          }
-
-          yield* logIngestionFailure(
-            INGESTION_EVENTS.accountFailed,
-            account.userId,
-            queueData.error,
-          );
-
-          return { kind: "failed" };
-        }
-
-        if (!queueData.data) {
-          yield* logIngestionFailure(INGESTION_EVENTS.userMissing, account.userId);
-
-          return { kind: "failed" };
-        }
-
-        const userState = queueData.data;
-
-        if (!shouldFetchUser(userState, now)) {
-          return { kind: "ok", plays: 0, skipped: true };
-        }
+      const ingestAccount = Effect.fn("Ingestion.ingestAccount")(function* (
+        account: SpotifyAccount,
+        now: Date,
+      ): Effect.fn.Return<AccountOutcome, never, DatabaseRequirements> {
+        const userState = account;
 
         type TokenResult =
           | { readonly ok: true; readonly accessToken: string | null }
@@ -166,14 +151,16 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
             account.userId,
             tokenResult.error,
           );
+          yield* markFetchFailedSafe(account.userId, now);
 
-          return { kind: "failed" };
+          return { kind: "failed", spotifyAttempted: false };
         }
 
         if (!tokenResult.accessToken) {
           yield* logIngestionFailure(INGESTION_EVENTS.tokenMissing, account.userId);
+          yield* markFetchFailedSafe(account.userId, now);
 
-          return { kind: "failed" };
+          return { kind: "failed", spotifyAttempted: false };
         }
 
         const client = spotify.forAccessToken(tokenResult.accessToken);
@@ -205,8 +192,9 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
             account.userId,
             pageResult.error,
           );
+          yield* markFetchFailedSafe(account.userId, now);
 
-          return { kind: "failed" };
+          return { kind: "failed", spotifyAttempted: true };
         }
 
         const plays = pageResult.items;
@@ -225,8 +213,9 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
             account.userId,
             recordsResult.error,
           );
+          yield* markFetchFailedSafe(account.userId, now);
 
-          return { kind: "failed" };
+          return { kind: "failed", spotifyAttempted: true };
         }
 
         const { records } = recordsResult;
@@ -257,7 +246,7 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
             persistResult.error,
           );
 
-          return { kind: "failed" };
+          return { kind: "failed", spotifyAttempted: true };
         }
 
         let newestPlayDate: Date | null = null;
@@ -285,7 +274,7 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
           ? {
               lastFetchedAt: now,
               lastRecentTracksFetchTime: nextCursor,
-              lastActiveAt: now,
+              lastActiveAt: newestPlayDate ?? now,
             }
           : {
               lastFetchedAt: now,
@@ -313,7 +302,7 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
             updateResult.error,
           );
 
-          return { kind: "failed" };
+          return { kind: "failed", spotifyAttempted: true };
         }
 
         yield* logIngestionEvent({
@@ -322,7 +311,7 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
           plays: plays.length,
         });
 
-        return { kind: "ok", plays: plays.length, skipped: false };
+        return { kind: "ok", plays: plays.length };
       });
 
       const run = Effect.fn("Ingestion.run")(function* (nowOverride?: Date) {
@@ -344,6 +333,12 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
         }
 
         const previous = previousResult.value;
+        const storedPenalty = previous?.quotaPenalty ?? 0;
+        const storedPenaltyUpdatedAt = previous?.quotaPenaltyUpdatedAt ?? null;
+
+        let quotaPenalty = decayedQuotaPenalty(storedPenalty, storedPenaltyUpdatedAt, now);
+        let quotaPenaltyUpdatedAt = quotaPenalty === storedPenalty ? storedPenaltyUpdatedAt : now;
+        let lastSpotifyAttemptAt = previous?.lastSpotifyAttemptAt ?? null;
 
         if (previous?.blockedUntil && previous.blockedUntil.getTime() > now.getTime()) {
           yield* logIngestionEvent({
@@ -354,6 +349,22 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
             at: now,
             status: "quota",
             blockedUntil: previous.blockedUntil,
+            quotaPenalty,
+            quotaPenaltyUpdatedAt,
+            lastSpotifyAttemptAt,
+          });
+
+          return;
+        }
+
+        if (!isSpotifyAttemptDue(lastSpotifyAttemptAt, now, quotaPenalty)) {
+          yield* recordHeartbeatSafe({
+            at: now,
+            status: "ok",
+            blockedUntil: null,
+            quotaPenalty,
+            quotaPenaltyUpdatedAt,
+            lastSpotifyAttemptAt,
           });
 
           return;
@@ -375,23 +386,61 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
 
         const uniqueAccounts = deduplicateByUserId(accountsResult.rows);
 
+        const queue = uniqueAccounts
+          .flatMap((account) => {
+            const urgency = scheduleUrgency(account, now, quotaPenalty);
+
+            if (urgency < 1) {
+              return [];
+            }
+
+            return [
+              {
+                account,
+                urgency,
+                active: isUserActive(account.lastActiveAt, now),
+              },
+            ];
+          })
+          .sort((a, b) => b.urgency - a.urgency || Number(b.active) - Number(a.active));
+
         let fetched = 0;
-        let skipped = 0;
+        let skipped = uniqueAccounts.length - queue.length;
         let totalPlays = 0;
         let failures = 0;
+        let spotifyAttempts = 0;
+        let queueIndex = 0;
 
-        for (const account of uniqueAccounts) {
-          const outcome = yield* ingestAccount(account, now);
+        for (; queueIndex < queue.length; queueIndex++) {
+          if (spotifyAttempts >= MAX_SPOTIFY_FETCHES_PER_TICK) {
+            break;
+          }
+
+          const item = queue[queueIndex];
+
+          if (!item) {
+            continue;
+          }
+
+          const outcome = yield* ingestAccount(item.account, now);
 
           if (outcome.kind === "spotify-quota") {
+            lastSpotifyAttemptAt = now;
+
             yield* logIngestionFailure(INGESTION_EVENTS.quotaExhausted, outcome.error);
 
             const blockedUntil = computeQuotaBlock(outcome.error.retryAfterSeconds, now);
+
+            quotaPenalty = quotaPenaltyAfter429(quotaPenalty, outcome.error.retryAfterSeconds);
+            quotaPenaltyUpdatedAt = now;
 
             yield* recordHeartbeatSafe({
               at: now,
               status: "quota",
               blockedUntil,
+              quotaPenalty,
+              quotaPenaltyUpdatedAt,
+              lastSpotifyAttemptAt,
             });
 
             yield* logIngestionEvent({
@@ -399,10 +448,11 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
               status: "quota",
               accounts: uniqueAccounts.length,
               fetched,
-              skipped,
+              skipped: skipped + queue.length - queueIndex,
               plays: totalPlays,
               failures,
               retryAfterSeconds: outcome.error.retryAfterSeconds,
+              quotaPenalty,
             });
 
             return;
@@ -416,16 +466,22 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
 
           if (outcome.kind === "failed") {
             failures += 1;
+
+            if (outcome.spotifyAttempted) {
+              lastSpotifyAttemptAt = now;
+              spotifyAttempts += 1;
+            }
+
             continue;
           }
 
-          if (outcome.skipped) {
-            skipped += 1;
-          } else {
-            fetched += 1;
-            totalPlays += outcome.plays;
-          }
+          lastSpotifyAttemptAt = now;
+          spotifyAttempts += 1;
+          fetched += 1;
+          totalPlays += outcome.plays;
         }
+
+        skipped += queue.length - queueIndex;
 
         const status = failures === 0 ? "ok" : "partial";
 
@@ -437,12 +493,16 @@ export class Ingestion extends Context.Service<Ingestion, IngestionApi>()(
           skipped,
           plays: totalPlays,
           failures,
+          quotaPenalty,
         });
 
         yield* recordHeartbeatSafe({
           at: now,
           status,
           blockedUntil: null,
+          quotaPenalty,
+          quotaPenaltyUpdatedAt,
+          lastSpotifyAttemptAt,
         });
       });
 

@@ -14,23 +14,34 @@ export const recordIngestionRun = Effect.fn("ingestionRuns.record")(function* (v
   readonly at: Date;
   readonly status: IngestionStatus;
   readonly blockedUntil?: Date | null;
+  readonly quotaPenalty?: number;
+  readonly quotaPenaltyUpdatedAt?: Date | null;
+  readonly lastSpotifyAttemptAt?: Date | null;
 }) {
   const sql = yield* SqlClient.SqlClient;
   const blockedUntil = values.blockedUntil ?? null;
+  const quotaPenaltyUpdatedAt = values.quotaPenaltyUpdatedAt ?? null;
+  const lastSpotifyAttemptAt = values.lastSpotifyAttemptAt ?? null;
 
   yield* asDbError(
     sql`
-      INSERT INTO ingestion_runs (id, lastRunAt, status, blockedUntil)
+      INSERT INTO ingestion_runs (id, lastRunAt, status, blockedUntil, quotaPenalty, quotaPenaltyUpdatedAt, lastSpotifyAttemptAt)
       VALUES (
         ${HEARTBEAT_ID},
         ${values.at.getTime()},
         ${values.status},
-        ${blockedUntil?.getTime() ?? null}
+        ${blockedUntil?.getTime() ?? null},
+        ${values.quotaPenalty ?? 0},
+        ${quotaPenaltyUpdatedAt?.getTime() ?? null},
+        ${lastSpotifyAttemptAt?.getTime() ?? null}
       )
       ON CONFLICT(id) DO UPDATE SET
         lastRunAt = excluded.lastRunAt,
         status = excluded.status,
-        blockedUntil = excluded.blockedUntil
+        blockedUntil = excluded.blockedUntil,
+        quotaPenalty = excluded.quotaPenalty,
+        quotaPenaltyUpdatedAt = excluded.quotaPenaltyUpdatedAt,
+        lastSpotifyAttemptAt = excluded.lastSpotifyAttemptAt
     `,
   );
 });
