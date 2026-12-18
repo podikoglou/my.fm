@@ -4,6 +4,9 @@ import { nanoid } from "nanoid";
 import { SqlClient } from "effect/sql";
 
 import { effectSqlAdapter } from "./adapter.ts";
+import { createSpotifyRefreshAccessToken } from "./spotify-refresh.ts";
+import { acknowledgeNotificationsByType } from "../db/queries/notifications.ts";
+import { SPOTIFY_REAUTH_TYPE } from "../notifications/spotify-reauth.ts";
 
 export const SPOTIFY_SCOPES = [
   "user-read-private",
@@ -46,6 +49,10 @@ function createBetterAuth(
         clientId: config.spotifyClientId,
         clientSecret: config.spotifyClientSecret,
         scope: [...SPOTIFY_SCOPES],
+        refreshAccessToken: createSpotifyRefreshAccessToken(database, {
+          clientId: config.spotifyClientId,
+          clientSecret: config.spotifyClientSecret,
+        }),
       },
     },
     user: {
@@ -119,6 +126,19 @@ function createBetterAuth(
             }
 
             return { data: { ...account, scope: SPOTIFY_SCOPES.join(",") } };
+          },
+          async after(account, context) {
+            if (account.providerId !== "spotify" || !context?.path.startsWith("/callback/")) {
+              return;
+            }
+
+            await Effect.runPromise(
+              acknowledgeNotificationsByType(account.userId, SPOTIFY_REAUTH_TYPE, Date.now()).pipe(
+                Effect.provideService(SqlClient.SqlClient, database),
+              ),
+            ).catch(() => {
+              console.warn("could not clear spotify reauthorization notification");
+            });
           },
         },
       },

@@ -48,6 +48,21 @@ export const insertNotification = Effect.fn("notifications.insert")(function* (
   `);
 });
 
+export const insertSpotifyReauthNotificationForRefreshToken = Effect.fn(
+  "notifications.insertSpotifyReauthForRefreshToken",
+)(function* (refreshToken: string, draft: NotificationDraft) {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* asDbError(sql`
+    INSERT INTO notifications (userId, type, title, body)
+    SELECT user_id, ${draft.type}, ${draft.title}, ${draft.body}
+    FROM accounts
+    WHERE provider_id = 'spotify'
+      AND refresh_token = ${refreshToken}
+    ON CONFLICT DO NOTHING
+  `);
+});
+
 export const acknowledgeNotification = Effect.fn("notifications.acknowledge")(function* (
   userId: User["id"],
   id: Notification["id"],

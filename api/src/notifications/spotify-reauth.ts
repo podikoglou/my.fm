@@ -4,7 +4,7 @@ import type { SqlClient as SqlClientService } from "effect/sql/SqlClient";
 
 import type { DbError } from "../db/errors.ts";
 import { asDbError } from "../db/service.ts";
-import { acknowledgeNotificationsByType, insertNotification } from "../db/queries/notifications.ts";
+import { insertNotification } from "../db/queries/notifications.ts";
 import type { User } from "../db/schema.ts";
 import type { NotificationSource } from "./service.ts";
 
@@ -13,9 +13,16 @@ export const SPOTIFY_REAUTH_TYPE = "spotify-reauth";
 /** The scope that grants from before the app asked for it are missing. */
 export const SPOTIFY_REAUTH_SCOPE = "user-read-currently-playing";
 
-const TITLE = "Reconnect Spotify";
+export const SPOTIFY_REAUTH_NOTIFICATION = {
+  type: SPOTIFY_REAUTH_TYPE,
+  title: "Reconnect Spotify",
+  body: "Reconnect Spotify to resume listening updates.",
+} as const;
 
-const BODY = "Sign in again to let my.fm show what you are playing.";
+const SPOTIFY_SCOPE_REAUTH_NOTIFICATION = {
+  ...SPOTIFY_REAUTH_NOTIFICATION,
+  body: "Sign in again to let my.fm show what you are playing.",
+} as const;
 
 const hasSpotifyAccountLackingScope = Effect.fn("Notifications.hasSpotifyAccountLackingScope")(
   function* (userId: User["id"]) {
@@ -45,20 +52,12 @@ export const spotifyReauthNotificationSource: NotificationSource = {
   type: SPOTIFY_REAUTH_TYPE,
   sync: Effect.fn("Notifications.syncSpotifyReauth")(function* (
     userId: User["id"],
-    nowMs: number,
+    _nowMs: number,
   ): Effect.fn.Return<void, DbError, SqlClientService> {
     const needsReauth = yield* hasSpotifyAccountLackingScope(userId);
 
     if (needsReauth) {
-      yield* insertNotification(userId, {
-        type: SPOTIFY_REAUTH_TYPE,
-        title: TITLE,
-        body: BODY,
-      });
-
-      return;
+      yield* insertNotification(userId, SPOTIFY_SCOPE_REAUTH_NOTIFICATION);
     }
-
-    yield* acknowledgeNotificationsByType(userId, SPOTIFY_REAUTH_TYPE, nowMs);
   }),
 };
