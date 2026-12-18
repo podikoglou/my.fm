@@ -9,6 +9,8 @@ import { ScrobbleGroup } from "./scrobble.ts";
 import { StatsGroup } from "./stats.ts";
 import { UserGroup } from "./user.ts";
 
+export { isSpotifyFallbackEmail, spotifyFallbackEmail } from "../auth/spotify-email.ts";
+
 export {
   AuthRateLimitMiddleware,
   CurrentUser,

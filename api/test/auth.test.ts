@@ -34,8 +34,11 @@ describe("auth routes", () => {
     expect(url.origin).toBe("https://accounts.spotify.com");
     expect(url.searchParams.get("client_id")).toBe("test-client-id");
     expect(url.searchParams.get("redirect_uri")).toBe(`${baseUrl}/api/auth/callback/spotify`);
-    expect(url.searchParams.get("scope")).toContain("user-read-recently-played");
-    expect(url.searchParams.get("scope")).toContain("user-read-currently-playing");
+    const scopes = url.searchParams.get("scope")?.split(" ") ?? [];
+
+    expect(scopes).toContain("user-read-recently-played");
+    expect(scopes).toContain("user-read-currently-playing");
+    expect(scopes.filter((scope) => scope === "user-read-email")).toHaveLength(1);
   });
 
   test("uses the configured origin for a request on another host", async () => {
