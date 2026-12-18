@@ -69,6 +69,39 @@ account's writes until midnight UTC and resumes by itself. Workers Paid
 Cloudflare documents no plan requirement and no billed resource for the Rate
 Limiting binding; the limits travel in the Worker script.
 
+## Observability
+
+Workers Observability stores Worker logs and groups repeated errors into Issues;
+the Discord webhook is only a notification path, not the store. Use the `cf`
+CLI to inspect both.
+
+Find the deployed Worker names first:
+
+```sh
+cf workers list
+```
+
+List active Issues for a Worker, most recent first:
+
+```sh
+cf o11y issues list --service <worker-name> --status active \
+  --order-by lastObserved --order desc --per-page 50
+```
+
+Query recent error events (timestamps are Unix milliseconds):
+
+```sh
+now=$(date +%s000)
+cf o11y telemetry query --view events \
+  --timeframe-from "$((now - 3600000))" --timeframe-to "$now" \
+  --limit 100 --query-id recent-errors \
+  --parameters-datasets cloudflare-workers \
+  --parameters-filters '[{"key":"$metadata.service","type":"string","operation":"eq","value":"<worker-name>"},{"key":"$metadata.level","type":"string","operation":"eq","value":"error"}]'
+```
+
+Stream live events while reproducing a request with
+`cf observability tail --worker <worker-name>`.
+
 ## Agent Note: Before you change infrastructure
 
 Read <https://alchemy.run/llms-full.txt>. Use the `cf` CLI to confirm a
