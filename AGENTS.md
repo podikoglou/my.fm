@@ -9,4 +9,4 @@ This is a Bun workspace. Use `bun` for every command.
 For design, separation of concerns, typing, testing, and pull request skills, see .agents/skills/.
 For the code style that the lint enforces, see docs/CODE-STYLE.md
 For Vitest, Workers bindings and outbound request fixtures, see docs/TESTING.md
-For deploy, stages and secrets, see docs/DEPLOYMENT.md
+For deploy, stages, secrets and production observability, see docs/DEPLOYMENT.md
