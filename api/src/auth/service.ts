@@ -5,16 +5,7 @@ import { SqlClient } from "effect/sql";
 
 import { SPOTIFY_SCOPES } from "../spotify/scopes.ts";
 import { effectSqlAdapter } from "./adapter.ts";
-
-/**
- * Spotify's February 2026 API changes dropped the email field from GET /me
- * for development-mode apps, even with user-read-email granted. Better Auth
- * still requires an email to create a user, so synthesize a stable
- * non-routable one from the Spotify id; linked accounts keep their stored
- * email.
- */
-const spotifyFallbackEmail = (spotifyUserId: string) =>
-  `spotify-${spotifyUserId}@users.my.fm.invalid`;
+import { spotifyFallbackEmail } from "./spotify-email.ts";
 
 export interface AuthConfigValue {
   readonly betterAuthSecret: string;
@@ -49,6 +40,7 @@ function createBetterAuth(
       spotify: {
         clientId: config.spotifyClientId,
         clientSecret: config.spotifyClientSecret,
+        disableDefaultScope: true,
         scope: [...SPOTIFY_SCOPES],
         mapProfileToUser: (profile) => ({
           email: profile.email || spotifyFallbackEmail(profile.id),

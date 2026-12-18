@@ -1,3 +1,4 @@
+import { isSpotifyFallbackEmail } from "@my.fm/api";
 import { ArrowLeft } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
@@ -65,7 +66,11 @@ export default function SettingsPage() {
                   <p className="truncate text-sm font-normal text-muted-foreground">
                     @{data.username}
                   </p>
-                  {isEmailVisible ? (
+                  {isSpotifyFallbackEmail(data.email) ? (
+                    <p className="text-sm font-normal text-muted-foreground">
+                      Email not shared by Spotify
+                    </p>
+                  ) : isEmailVisible ? (
                     <button
                       type="button"
                       onClick={() => setIsEmailVisible(false)}
