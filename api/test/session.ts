@@ -3,7 +3,7 @@ import { Schema } from "effect";
 import { http } from "msw";
 import { expect } from "vitest";
 
-import { SPOTIFY_SCOPES } from "../src/auth/service.ts";
+import { SPOTIFY_SCOPES } from "../src/spotify/scopes.ts";
 import worker from "../src/worker.ts";
 import { queryRows } from "./d1.ts";
 import { network } from "./network.ts";

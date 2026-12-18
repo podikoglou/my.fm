@@ -4,11 +4,19 @@ import { AUTH_ERROR_PATH } from "./auth-paths";
 import { queryClient } from "./query";
 
 export async function signInWithSpotify(callbackURL: string) {
-  await authClient.signIn.social({
+  const { error } = await authClient.signIn.social({
     provider: "spotify",
     callbackURL,
     errorCallbackURL: AUTH_ERROR_PATH,
   });
+
+  if (error) throw new Error(error.message ?? "Spotify sign-in failed.");
+}
+
+export async function signOut() {
+  const { error } = await authClient.signOut();
+
+  if (error) throw new Error(error.message ?? "Sign-out failed.");
 }
 
 export async function requireAuth(callbackURL: string) {

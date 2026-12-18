@@ -68,11 +68,13 @@ async function seedUser(
     accessToken = "token-1",
     accessTokenExpiresAt = null,
     refreshToken = null,
+    scope = null,
   }: {
     userId?: string;
     accessToken?: string;
     accessTokenExpiresAt?: Date | null;
     refreshToken?: string | null;
+    scope?: string | null;
   } = {},
 ) {
   await insertRows(db, "users", {
@@ -91,6 +93,7 @@ async function seedUser(
     accessToken,
     accessTokenExpiresAt,
     refreshToken,
+    scope,
     createdAt: now,
     updatedAt: now,
   });
@@ -242,6 +245,7 @@ describe("Ingestion.run", () => {
       accessToken: "expired-token",
       accessTokenExpiresAt: new Date("2026-11-11T10:00:00.000Z"),
       refreshToken: "refresh-token-1",
+      scope: "user-read-email",
     });
 
     network.use(
@@ -265,14 +269,19 @@ describe("Ingestion.run", () => {
 
       expect(calls).toEqual([{ accessToken: "fresh-token", limit: 50, options: undefined }]);
 
-      const [account] = await queryRows<{ accessToken: string; refreshToken: string }>(
+      const [account] = await queryRows<{
+        accessToken: string;
+        refreshToken: string;
+        scope: string;
+      }>(
         db,
-        "SELECT access_token AS accessToken, refresh_token AS refreshToken FROM accounts WHERE id = ?",
+        "SELECT access_token AS accessToken, refresh_token AS refreshToken, scope FROM accounts WHERE id = ?",
         ["account-user-1"],
       );
 
       expect(account?.accessToken).toBe("fresh-token");
       expect(account?.refreshToken).toBe("refresh-token-2");
+      expect(account?.scope).toBe("user-read-email");
     } finally {
       logs.restore();
     }
