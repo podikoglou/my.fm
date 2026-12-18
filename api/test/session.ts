@@ -18,7 +18,7 @@ const SocialSignInResponse = Schema.Struct({ url: Schema.String });
  */
 export async function signIn(spotify: {
   id: string;
-  email: string;
+  email?: string;
   /** The scopes Spotify's token response grants, space-separated. */
   scope?: string;
   callbackURL?: string;
@@ -79,9 +79,15 @@ export async function signIn(spotify: {
     .getAll("set-cookie")
     .map((cookie) => cookie.split(";")[0]);
 
-  const [user] = await queryRows<{ id: string }>(env.DB, "SELECT id FROM users WHERE email = ?", [
-    spotify.email,
-  ]);
+  const [user] = spotify.email
+    ? await queryRows<{ id: string }>(env.DB, "SELECT id FROM users WHERE email = ?", [
+        spotify.email,
+      ])
+    : await queryRows<{ id: string }>(
+        env.DB,
+        "SELECT user_id AS id FROM accounts WHERE provider_id = 'spotify' AND account_id = ?",
+        [spotify.id],
+      );
 
   if (!user) {
     throw new Error("The Spotify callback did not create a user");
