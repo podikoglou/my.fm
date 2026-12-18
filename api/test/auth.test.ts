@@ -8,6 +8,7 @@ import worker, { makeWorkerInfraLayer } from "../src/worker.ts";
 import { queryRows } from "./d1.ts";
 import { captureLogs } from "./logs.ts";
 import { network } from "./network.ts";
+import { signIn } from "./session.ts";
 
 const baseUrl = "https://app.test";
 
@@ -168,5 +169,33 @@ describe("auth routes", () => {
 
     expect(projectedSessions).toHaveLength(1);
     expect(projectedSessions[0]?.id).toBeTypeOf("string");
+  });
+
+  test("signs in with a placeholder email when Spotify omits the email", async () => {
+    const { userId } = await signIn({ id: "no-email-user" });
+
+    const [user] = await queryRows<{ email: string }>(
+      env.DB,
+      "SELECT email FROM users WHERE id = ?",
+      [userId],
+    );
+
+    expect(user?.email).toBe("spotify-no-email-user@users.my.fm.invalid");
+  });
+
+  test("keeps the stored email for an existing account when Spotify omits it", async () => {
+    const first = await signIn({ id: "spotify-existing", email: "existing@example.com" });
+    const second = await signIn({ id: "spotify-existing" });
+
+    expect(second.userId).toBe(first.userId);
+
+    const rows = await queryRows<{ email: string }>(
+      env.DB,
+      "SELECT email FROM users WHERE id = ?",
+      [first.userId],
+    );
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.email).toBe("existing@example.com");
   });
 });
