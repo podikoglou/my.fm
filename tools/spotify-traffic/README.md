@@ -5,10 +5,10 @@ shows every call it would make to the Spotify Web API.
 
 ```
  spotify scheduler traffic                                                    20 at 9-to-5
- 5,220 calls/day   20 peak/min   6.6 listening avg   no 429s
+ 1,126 calls/day   1 peak/min   19.2m avg update lag   84m worst   no 429s
  one cell = one minute, one row = one hour   cursor 18:00          users        listening      req/day
-00  │░         ░         ░         ░         ░         ░        > amelia              █████     262
-01  │░         ░         ░         ░         ░         ░          ben                 █████     261
+00  │░         ░         ░         ░         ░         ░        > amelia              █████      65
+01  │░         ░         ░         ░         ░         ░          ben                 █████      62
 ...
 09  │▒░░▒▒░▒▒░░▒░▒▒░░▒▒░▒▒░░▒░▒▒░░▒▒░▒▒░░▒░▒▒░░▒▒░▒▒░░▒░▒▒░░        ...
 ...
@@ -30,18 +30,20 @@ pre-1.0, needs Node.js 24 or newer) without putting it in the root install.
 ## What it simulates
 
 The rules come from the worker, not from a copy: `src/sim.ts` imports
-`shouldFetchUser`, `computeQuotaBlock` and the interval constants from
+`scheduleUrgency`, `computeQuotaBlock` and the pacing helpers from
 `api/src/ingestion/schedule.ts`.
 
-- One cron tick per minute, walking every Spotify account in order.
-- A user is polled every 10 minutes, or every 3 minutes while they played in
-  the last 15 minutes.
+- One cron tick per minute can make at most one Spotify call.
+- The due account with the largest overdue ratio wins. A user is polled every
+  30 minutes, or every 5 minutes while they played in the last 15 minutes, so
+  active listeners rise through the queue faster.
 - Each poll is one `GET /me/player/recently-played`.
-- A `429` ends the tick and blocks every account until `Retry-After` has
-  passed, so the accounts after the blocked one get no turn.
+- A `429` ends the run and blocks every account until `Retry-After` has
+  passed. It also raises the adaptive penalty, which stretches user cadences
+  and leaves more idle cron minutes between attempts.
 
-The simulation starts with an empty database, so the first tick fetches
-everyone at once.
+The simulation starts with an empty database, so the opening minutes are spent
+onboarding the backlog one account at a time.
 
 ## Reading the grid
 
@@ -62,7 +64,7 @@ everyone at once.
 | `x` | drop the session under the cursor |
 | `d` | delete the selected user |
 | `[` / `]` | session length, 15 to 360 minutes |
-| `p` | cycle the quota model: off, 1, 2, 3, 5, 10, 20, 50 calls per tick |
+| `p` | cycle the quota model: off, then 1 to 4 calls per rolling five minutes |
 | `1`–`5` | presets: one evening, three friends, 20 at 9-to-5, 50 spread, 5 always on |
 | `q` | quit |
 
@@ -73,8 +75,8 @@ a user row selects it, and the wheel moves the cursor.
 
 - Content is assumed dense enough that a listening minute always has a play.
 - Token refreshes (`accounts.spotify.com`) are not counted as Web API calls.
-- The quota model is a burst cap per tick, since Spotify's real limit is not
-  public; the `Retry-After` handling is the worker's.
+- The quota model is a rolling five-minute burst cap, since Spotify's real
+  limit is not public; the `Retry-After` handling is the worker's.
 
 ## Screenshots
 

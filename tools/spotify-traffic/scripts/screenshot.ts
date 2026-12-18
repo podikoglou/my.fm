@@ -23,7 +23,7 @@ const SHOTS: readonly Shot[] = [
   { name: "03-office-hours", keys: ["3"], caption: "20 users, all in the same 9-to-5 window" },
   { name: "04-fifty-spread", keys: ["4"], caption: "50 users spread across the day" },
   { name: "05-always-on", keys: ["5"], caption: "5 users listening all day" },
-  { name: "06-quota", keys: ["3", "p", "p"], caption: "20 users with a 2 calls/tick limit" },
+  { name: "06-quota", keys: ["3", "p", "p"], caption: "20 users with a 2 calls per five minutes limit" },
   { name: "07-new-user", keys: ["A"], caption: "add user dialog" },
 ];
 

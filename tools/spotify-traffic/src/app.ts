@@ -23,7 +23,7 @@ const GRID_COLS = 60;
 const SESSION_STEP = 15;
 const MIN_SESSION = 15;
 const MAX_SESSION = 6 * 60;
-const QUOTA_LEVELS = [0, 1, 2, 3, 5, 10, 20, 50] as const;
+const QUOTA_LEVELS = [0, 1, 2, 3, 4] as const;
 const QUOTA_RETRY_MINUTES = 15;
 const HOUR_COLUMNS = 3;
 const REQUEST_WIDTH = 7;
@@ -58,16 +58,22 @@ const quotaOf = (index: number): QuotaModel => {
   return level === 0
     ? {
         enabled: false,
-        maxRequestsPerTick: Number.POSITIVE_INFINITY,
+        maxRequestsPerWindow: Number.POSITIVE_INFINITY,
+        windowMinutes: 5,
         retryAfterMinutes: QUOTA_RETRY_MINUTES,
       }
-    : { enabled: true, maxRequestsPerTick: level, retryAfterMinutes: QUOTA_RETRY_MINUTES };
+    : {
+        enabled: true,
+        maxRequestsPerWindow: level,
+        windowMinutes: 5,
+        retryAfterMinutes: QUOTA_RETRY_MINUTES,
+      };
 };
 
 const quotaLabel = (index: number): string => {
   const level = QUOTA_LEVELS[index] ?? 0;
 
-  return level === 0 ? "no limit" : `${level} per tick, then blocked ${QUOTA_RETRY_MINUTES}m`;
+  return level === 0 ? "no limit" : `${level} per 5 min, then blocked ${QUOTA_RETRY_MINUTES}m`;
 };
 
 function createState(): AppState {
@@ -368,12 +374,13 @@ function drawSummary(frame: Frame, state: AppState): void {
   const { result } = state;
   const quota = result.blocks.length === 0 ? "no 429s" : `${result.blocks.length} 429 blocks`;
   const blocked = result.blockedMinutes > 0 ? `   ${count(result.blockedMinutes)} min blocked` : "";
+  const penalty = result.penaltyLevel > 0 ? `   penalty ${result.penaltyLevel}` : "";
 
   text(
     frame,
     1,
     1,
-    `${count(result.total)} calls/day   ${result.peak.count} peak/min   ${decimal(result.activeUserMinutes / MINUTES)} listening avg   ${quota}${blocked}`,
+    `${count(result.total)} calls/day   ${result.peak.count} peak/min   ${decimal(result.averageUpdateLag)}m avg update lag   ${count(result.maxUpdateLag)}m worst   ${quota}${blocked}${penalty}`,
     frame.theme.primary,
   );
 }
@@ -393,10 +400,10 @@ function drawNotes(frame: Frame, layout: Layout): void {
 
   const lines = [
     "how the scheduler spends calls",
-    "every minute one cron tick walks every spotify account.",
-    "a user is polled every 3 min while they played in the last 15 min,",
-    "and every 10 min otherwise. each poll is one call to recently-played.",
-    "the first 429 ends the tick and blocks every account until retry-after.",
+    "every cron tick can make at most one spotify call. the most overdue",
+    "account wins; active users rise faster because they poll every 5 min",
+    "and inactive users every 30 min. a 429 blocks every account until",
+    "retry-after, then raises a penalty that stretches cadences and spaces attempts.",
   ];
 
   lines.forEach((line, index) => {

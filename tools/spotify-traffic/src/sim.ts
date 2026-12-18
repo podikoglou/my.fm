@@ -2,17 +2,23 @@ import {
   ACTIVE_FETCH_INTERVAL_MS,
   ACTIVE_WINDOW_MS,
   INACTIVE_FETCH_INTERVAL_MS,
+  MAX_SPOTIFY_FETCHES_PER_TICK,
   computeQuotaBlock,
-  shouldFetchUser,
+  decayedQuotaPenalty,
+  isSpotifyAttemptDue,
+  isUserActive,
+  quotaPenaltyAfter429,
+  scheduleUrgency,
 } from "../../../api/src/ingestion/schedule.ts";
 
 /**
  * Minute-resolution model of the ingestion cron in `api/src/worker.ts`.
  *
- * The cron runs every minute and `Ingestion.run` walks every Spotify account in
- * DB order, asking `shouldFetchUser` whether that account is due. A due
- * account costs one recently-played request; the first `429` ends the whole
- * run and blocks every later run until `Retry-After` has passed.
+ * The cron runs every minute and `Ingestion.run` picks the due account with
+ * the largest overdue ratio; shorter active cadences make listeners rise
+ * faster. Only one account can spend Spotify quota in a tick. A `429` ends
+ * the run, blocks later runs until `Retry-After` has passed, and raises the
+ * adaptive penalty.
  *
  * Reusing the production predicate and quota helpers is deliberate: if the
  * scheduler changes, the simulation changes with it.
@@ -40,8 +46,9 @@ export interface UserSpec {
 
 export interface QuotaModel {
   readonly enabled: boolean;
-  /** Requests allowed in one cron tick before Spotify answers `429`. */
-  readonly maxRequestsPerTick: number;
+  /** Attempts allowed in a rolling window before Spotify answers `429`. */
+  readonly maxRequestsPerWindow: number;
+  readonly windowMinutes: number;
   readonly retryAfterMinutes: number;
 }
 
@@ -83,12 +90,17 @@ export interface SimResult {
   readonly peak: { readonly minute: number; readonly count: number };
   readonly activeUserMinutes: number;
   readonly blockedMinutes: number;
+  readonly penaltyLevel: number;
+  /** Minutes between a play and the first successful poll that can ingest it. */
+  readonly averageUpdateLag: number;
+  readonly maxUpdateLag: number;
   readonly perHour: readonly number[];
 }
 
 export const NO_QUOTA: QuotaModel = {
   enabled: false,
-  maxRequestsPerTick: Number.POSITIVE_INFINITY,
+  maxRequestsPerWindow: Number.POSITIVE_INFINITY,
+  windowMinutes: 30,
   retryAfterMinutes: 30,
 };
 
@@ -131,6 +143,45 @@ export function isListening(user: UserSpec, minute: number): boolean {
   return user.sessions.some((session) => minute >= session.start && minute <= session.end);
 }
 
+interface UpdateLagStats {
+  readonly average: number;
+  readonly max: number;
+}
+
+function updateLagStats(
+  users: readonly UserSpec[],
+  events: readonly RequestEvent[],
+  minutes: number,
+): UpdateLagStats {
+  let lagTotal = 0;
+  let samples = 0;
+  let max = 0;
+
+  for (const user of users) {
+    const successful = events.flatMap((event) =>
+      event.userId === user.id && !event.rejected ? [event.minute] : [],
+    );
+
+    for (const session of user.sessions) {
+      let nextFetch = 0;
+
+      for (let minute = session.start; minute <= Math.min(session.end, minutes - 1); minute++) {
+        while ((successful[nextFetch] ?? Number.POSITIVE_INFINITY) < minute) {
+          nextFetch += 1;
+        }
+
+        const lag = (successful[nextFetch] ?? minutes) - minute;
+
+        lagTotal += lag;
+        samples += 1;
+        max = Math.max(max, lag);
+      }
+    }
+  }
+
+  return { average: samples === 0 ? 0 : lagTotal / samples, max };
+}
+
 export function simulate(input: SimInput): SimResult {
   const minutes = input.minutes ?? MINUTES_PER_DAY;
   const quota = input.quota ?? NO_QUOTA;
@@ -158,36 +209,74 @@ export function simulate(input: SimInput): SimResult {
   let blockedUntil = -1;
   let blockedMinutes = 0;
   let activeUserMinutes = 0;
+  let penaltyLevel = 0;
+  let penaltyUpdatedMinute: number | null = null;
+  let lastSpotifyAttemptMinute: number | null = null;
+  const windowAttempts: number[] = [];
 
   for (let minute = 0; minute < minutes; minute++) {
+    const now = atMinute(minute);
+    const penaltyUpdatedAt = penaltyUpdatedMinute === null ? null : atMinute(penaltyUpdatedMinute);
+    const decayedPenalty = decayedQuotaPenalty(penaltyLevel, penaltyUpdatedAt, now);
+
+    if (decayedPenalty !== penaltyLevel) {
+      penaltyLevel = decayedPenalty;
+      penaltyUpdatedMinute = minute;
+    }
+
     if (minute < blockedUntil) {
       blockedMinutes += 1;
       continue;
     }
 
-    const now = atMinute(minute);
+    const lastSpotifyAttemptAt =
+      lastSpotifyAttemptMinute === null ? null : atMinute(lastSpotifyAttemptMinute);
 
-    for (let index = 0; index < users.length; index++) {
+    if (!isSpotifyAttemptDue(lastSpotifyAttemptAt, now, penaltyLevel)) {
+      continue;
+    }
+
+    const queue = users.flatMap((user, index) => {
       const state = states[index];
-      const user = users[index];
 
-      if (!state || !user) {
-        continue;
+      if (!state) {
+        return [];
       }
 
-      const due = shouldFetchUser(
+      const scheduleState = {
+        lastFetchedAt: state.lastFetchedMinute === null ? null : atMinute(state.lastFetchedMinute),
+        lastActiveAt: state.lastActiveMinute === null ? null : atMinute(state.lastActiveMinute),
+        lastRecentTracksFetchTime:
+          state.cursorMinute === null ? null : atMinute(state.cursorMinute),
+      };
+
+      const urgency = scheduleUrgency(scheduleState, now, penaltyLevel);
+
+      if (urgency < 1) {
+        return [];
+      }
+
+      return [
         {
-          lastFetchedAt: state.lastFetchedMinute === null ? null : atMinute(state.lastFetchedMinute),
-          lastActiveAt: state.lastActiveMinute === null ? null : atMinute(state.lastActiveMinute),
-          lastRecentTracksFetchTime:
-            state.cursorMinute === null ? null : atMinute(state.cursorMinute),
+          index,
+          user,
+          state,
+          urgency,
+          active: isUserActive(scheduleState.lastActiveAt, now),
         },
-        now,
-      );
+      ];
+    });
 
-      if (!due) {
-        continue;
+    queue.sort((a, b) => b.urgency - a.urgency || Number(b.active) - Number(a.active));
+
+    let spotifyAttempts = 0;
+
+    for (const item of queue) {
+      if (spotifyAttempts >= MAX_SPOTIFY_FETCHES_PER_TICK) {
+        break;
       }
+
+      const { index, user, state } = item;
 
       const whileActive =
         state.lastActiveMinute !== null && minute - state.lastActiveMinute < ACTIVE_WINDOW_MINUTES;
@@ -195,6 +284,8 @@ export function simulate(input: SimInput): SimResult {
       const calls = (perMinute[minute] ?? 0) + 1;
 
       perMinute[minute] = calls;
+      spotifyAttempts += 1;
+      lastSpotifyAttemptMinute = minute;
 
       const stats = perUser[index];
 
@@ -207,9 +298,18 @@ export function simulate(input: SimInput): SimResult {
         }
       }
 
-      const overBudget = quota.enabled && calls > quota.maxRequestsPerTick;
+      while (
+        windowAttempts.length > 0 &&
+        (windowAttempts[0] ?? 0) <= minute - quota.windowMinutes
+      ) {
+        windowAttempts.shift();
+      }
+
+      const overBudget =
+        quota.enabled && windowAttempts.length >= quota.maxRequestsPerWindow;
 
       events.push({ minute, userId: user.id, whileActive, rejected: overBudget });
+      windowAttempts.push(minute);
 
       if (overBudget) {
         const retryAfterSeconds = quota.retryAfterMinutes * 60;
@@ -218,6 +318,8 @@ export function simulate(input: SimInput): SimResult {
           (computeQuotaBlock(retryAfterSeconds, now).getTime() - now.getTime()) / MINUTE_MS,
         );
 
+        penaltyLevel = quotaPenaltyAfter429(penaltyLevel, retryAfterSeconds);
+        penaltyUpdatedMinute = minute;
         blocks.push({ minute, until: minute + until, retryAfterMinutes: quota.retryAfterMinutes });
         blockedUntil = minute + until;
 
@@ -229,7 +331,7 @@ export function simulate(input: SimInput): SimResult {
       const play = lastPlayMinute(user.sessions, minute);
 
       if (play !== null && minute - play < ACTIVE_WINDOW_MINUTES) {
-        state.lastActiveMinute = minute;
+        state.lastActiveMinute = play;
 
         if (stats) {
           stats.activeMinutes += 1;
@@ -260,6 +362,7 @@ export function simulate(input: SimInput): SimResult {
   });
 
   const total = perMinute.reduce((sum, count) => sum + count, 0);
+  const updateLag = updateLagStats(users, events, minutes);
 
   return {
     perMinute,
@@ -271,6 +374,9 @@ export function simulate(input: SimInput): SimResult {
     peak,
     activeUserMinutes,
     blockedMinutes,
+    penaltyLevel,
+    averageUpdateLag: updateLag.average,
+    maxUpdateLag: updateLag.max,
   };
 }
 
