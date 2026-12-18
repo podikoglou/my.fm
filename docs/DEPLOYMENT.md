@@ -20,6 +20,13 @@ while the deploy succeeds.
 
 You can deploy prod with `bun run deploy` and preview with `bun run deploy:preview` .
 
+Preview Spotify credentials live in the ignored root `.env.preview` file. Put
+the preview app's values in `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`
+there. `bun run deploy:preview` removes those variables inherited from the
+default `.env` before starting Alchemy with `.env.preview`, so preview cannot
+silently deploy with the production Spotify app credentials. The regular
+`bun run deploy` continues to use `.env`.
+
 ## Secrets
 
 Don't set the Better Auth secret by hand, and don't replace it. It is minted
