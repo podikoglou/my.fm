@@ -42,11 +42,12 @@ describe("getSpotifyQuotaError", () => {
 
   test("reports the retry window from a client quota error", () => {
     const quota = getSpotifyQuotaError(
-      new SpotifyQuotaExceededError({ retryAfterSeconds: 66_362 }),
+      new SpotifyQuotaExceededError({ retryAfterSeconds: 66_362, reason: "QUOTA_EXCEEDED" }),
     );
 
     expect(quota).toBeInstanceOf(SpotifyQuotaExceededError);
     expect(quota?.retryAfterSeconds).toBe(66_362);
+    expect(quota?.reason).toBe("QUOTA_EXCEEDED");
   });
 
   test("ignores other errors", () => {
@@ -80,6 +81,7 @@ describe("SpotifyClient.getRecentlyPlayedTracks", () => {
 
       if (error instanceof SpotifyQuotaExceededError) {
         expect(error.retryAfterSeconds).toBe(66_362);
+        expect(error.reason).toBe("QUOTA_EXCEEDED");
       }
     }
   });

@@ -14,6 +14,8 @@ export class SpotifyQuotaExceededError extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("SpotifyQuotaExceededError", {
   retryAfterSeconds: Schema.NullOr(Schema.Finite),
+  /** Spotify's machine-readable 429 reason, e.g. `QUOTA_EXCEEDED` for dev-mode quota. */
+  reason: Schema.NullOr(Schema.Literal("QUOTA_EXCEEDED")),
 }) {}
 
 /**
@@ -38,6 +40,28 @@ const SpotifyErrorBody = Schema.fromJsonString(
 );
 
 const decodeSpotifyErrorBody = Schema.decodeUnknownOption(SpotifyErrorBody);
+
+const SpotifyQuotaErrorBody = Schema.fromJsonString(
+  Schema.Struct({ error: Schema.Struct({ reason: Schema.Literal("QUOTA_EXCEEDED") }) }),
+);
+
+const decodeSpotifyQuotaErrorBody = Schema.decodeUnknownOption(SpotifyQuotaErrorBody);
+
+/**
+ * Read the machine-readable quota reason from a Spotify 429 response body.
+ *
+ * Spotify reports `QUOTA_EXCEEDED` when the app has burned its development-mode
+ * quota, which resets on a scale of hours rather than the seconds a plain
+ * burst rate limit uses. Returns `null` when the body does not carry it.
+ */
+export async function spotifyQuotaReason(response: Response): Promise<"QUOTA_EXCEEDED" | null> {
+  const body = decodeSpotifyQuotaErrorBody(await response.text());
+
+  return Option.match(body, {
+    onNone: () => null,
+    onSome: ({ error }) => error.reason,
+  });
+}
 
 /** Read the status, reason and request id from a failed Spotify response. */
 export async function spotifyResponseError(response: Response): Promise<SpotifyClientError> {
@@ -77,7 +101,7 @@ export function getSpotifyQuotaError(
   }
 
   if (error.message === SDK_QUOTA_ERROR_MESSAGE) {
-    return new SpotifyQuotaExceededError({ retryAfterSeconds: null });
+    return new SpotifyQuotaExceededError({ retryAfterSeconds: null, reason: null });
   }
 
   return null;

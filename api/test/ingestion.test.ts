@@ -473,7 +473,9 @@ describe("Ingestion.run", () => {
           getRecentlyPlayedTracks: () => {
             seen.push(accessToken);
 
-            return Effect.fail(new SpotifyQuotaExceededError({ retryAfterSeconds: 600 }));
+            return Effect.fail(
+              new SpotifyQuotaExceededError({ retryAfterSeconds: 600, reason: "QUOTA_EXCEEDED" }),
+            );
           },
         })),
       });
@@ -484,6 +486,9 @@ describe("Ingestion.run", () => {
 
       expect(heartbeat?.status).toBe("quota");
       expect(heartbeat?.blockedUntil).toEqual(new Date(now.getTime() + 600 * 1000));
+      expect(logs.named(INGESTION_EVENTS.runComplete)).toEqual([
+        expect.objectContaining({ status: "quota", reason: "QUOTA_EXCEEDED" }),
+      ]);
     } finally {
       logs.restore();
     }
@@ -549,7 +554,9 @@ describe("Ingestion.run", () => {
       await runIngestionWith({
         spotifyLayer: makeMockSpotifyLayer(() => ({
           getRecentlyPlayedTracks: () =>
-            Effect.fail(new SpotifyQuotaExceededError({ retryAfterSeconds: 48 * 60 * 60 })),
+            Effect.fail(
+              new SpotifyQuotaExceededError({ retryAfterSeconds: 48 * 60 * 60, reason: null }),
+            ),
         })),
       });
 

@@ -7,6 +7,7 @@ import {
   parseRetryAfter,
   SpotifyClientError,
   SpotifyQuotaExceededError,
+  spotifyQuotaReason,
   spotifyResponseError,
 } from "./errors.ts";
 
@@ -74,6 +75,7 @@ async function spotifyFetch(
   if (response.status === 429) {
     throw new SpotifyQuotaExceededError({
       retryAfterSeconds: parseRetryAfter(response.headers.get("retry-after")),
+      reason: await spotifyQuotaReason(response),
     });
   }
 
