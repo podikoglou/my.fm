@@ -15,6 +15,7 @@ import { getD1QuotaError } from "../db/errors.ts";
 import { RateLimiter } from "../rate-limit/service.ts";
 import { RATE_LIMITS } from "../rate-limits.ts";
 import { Users } from "../users/service.ts";
+import { dbErrors } from "./errors.ts";
 import { rateLimitMiddleware } from "./middleware.ts";
 
 function toWebHeaders(request: HttpServerRequest.HttpServerRequest): Headers {
@@ -76,9 +77,7 @@ export const RequireSessionMiddlewareLive = Layer.effect(
         const user = yield* users.getMe(session.user.id).pipe(
           Effect.catchTags({
             UserNotFoundError: () => Effect.fail({ error: "" as const }),
-            D1QuotaExceededError: (error) =>
-              Effect.fail(new ServiceUnavailableError({ error: error.message })),
-            D1QueryError: (error) => Effect.die(error),
+            ...dbErrors,
           }),
         );
 

@@ -1,8 +1,9 @@
 import { Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
-import { MyFmApi, OptionalSession, ServiceUnavailableError } from "../api/index.ts";
+import { MyFmApi, OptionalSession } from "../api/index.ts";
 import { Scrobbles } from "../scrobbles/service.ts";
+import { dbErrors, profileErrors } from "./errors.ts";
 
 export const ScrobbleHandlers = HttpApiBuilder.group(
   MyFmApi,
@@ -25,15 +26,7 @@ export const ScrobbleHandlers = HttpApiBuilder.group(
               },
               session?.userId,
             )
-            .pipe(
-              Effect.catchTags({
-                UserNotFoundError: () => Effect.fail({ error: "User not found" as const }),
-                ProfilePrivateError: () => Effect.fail({ error: "Profile is private" as const }),
-                D1QuotaExceededError: (error) =>
-                  Effect.fail(new ServiceUnavailableError({ error: error.message })),
-                D1QueryError: (error) => Effect.die(error),
-              }),
-            );
+            .pipe(Effect.catchTags({ ...profileErrors, ...dbErrors }));
         }),
       )
       .handle("getMonths", ({ query }) =>
@@ -48,15 +41,7 @@ export const ScrobbleHandlers = HttpApiBuilder.group(
               },
               session?.userId,
             )
-            .pipe(
-              Effect.catchTags({
-                UserNotFoundError: () => Effect.fail({ error: "User not found" as const }),
-                ProfilePrivateError: () => Effect.fail({ error: "Profile is private" as const }),
-                D1QuotaExceededError: (error) =>
-                  Effect.fail(new ServiceUnavailableError({ error: error.message })),
-                D1QueryError: (error) => Effect.die(error),
-              }),
-            );
+            .pipe(Effect.catchTags({ ...profileErrors, ...dbErrors }));
         }),
       );
   }),
