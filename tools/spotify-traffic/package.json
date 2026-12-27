@@ -1,0 +1,18 @@
+{
+  "name": "spotify-traffic",
+  "private": true,
+  "type": "module",
+  "description": "Interactive simulation of the Spotify API traffic the ingestion cron generates.",
+  "scripts": {
+    "start": "bun run src/app.ts",
+    "test": "bun test",
+    "shot": "bun run scripts/screenshot.ts"
+  },
+  "dependencies": {
+    "tui": "^0.2.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.12",
+    "sharp": "^0.34.5"
+  }
+}

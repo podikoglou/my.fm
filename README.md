@@ -58,6 +58,12 @@ Useful commands:
 - `bun run lint` and `bun run fmt` check and format the code.
 - `bun run typecheck` typechecks the packages.
 - `bun run typecheck:infra` typechecks the root Alchemy stack.
+
+## Simulating cron traffic
+
+`tools/spotify-traffic` is a local TUI that replays a day of the ingestion cron
+in one-minute steps and shows every Spotify API call the scheduler makes. See
+its [README](tools/spotify-traffic/README.md).
 - Write handwritten SQL migrations under `api/migrations/<timestamp>_<name>/migration.sql`;
   existing migration files are immutable.
 
